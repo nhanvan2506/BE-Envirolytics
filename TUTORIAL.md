@@ -1,811 +1,440 @@
-# BE-Envirolytics
+# Envirolytics Backend - Docker Setup & Testing Tutorial
 
-Back-end for Envirolytics – environmental analytics and reporting services for ingesting data, running forecasts/what-if scenarios, and notifying agencies.
+## Prerequisites
 
-## Table of Contents
-
-- [Project Structure](#project-structure)
-- [Quick Start](#quick-start)
-- [Building a New Microservice](#building-a-new-microservice)
-- [JWT Authentication Integration](#jwt-authentication-integration)
-- [Architecture Overview](#architecture-overview)
-- [Deployment](#deployment)
-
----
+Make sure you have:
+- Docker installed
+- Docker Compose installed
+- cURL or Postman for testing APIs
 
 ## Project Structure
 
 ```
 BE-Envirolytics/
-├── services/
-│   ├── auth-service/          # Authentication & JWT token management
-│   ├── data-service/          # Data ingestion and management
-│   ├── monitoring-service/    # Monitoring and alerts
-│   └── [your-service]/        # New microservices follow this pattern
+├── docker-compose.yaml          # Main orchestration file
 ├── nginx/
-│   └── nginx.conf             # API Gateway configuration
-├── shared/                    # Shared utilities and helpers
-├── docker-compose.yml         # Service orchestration
-├── .env                       # Environment variables
-└── README.md
+│   └── nginx.conf               # API Gateway configuration
+├── services/
+│   ├── auth-service/            # Authentication microservice
+│   │   ├── Dockerfile
+│   │   ├── apps/
+│   │   │   ├── settings.py       # Django settings with JWT config
+│   │   │   └── urls.py           # URL patterns: api/auth/
+│   │   └── .env
+│   └── campaign-service/        # Campaign management microservice
+│       ├── Dockerfile
+│       ├── apps/
+│       │   ├── settings.py       # Django settings with JWT config
+│       │   └── urls.py           # URL patterns: api/campaign/
+│       └── .env
+└── .env                          # Root environment variables
 ```
 
----
+## Environment Setup
 
-## Quick Start
-
-### Prerequisites
-
-- Docker & Docker Compose
-- Python 3.11+
-- PostgreSQL (or SQLite for development)
-
-### Running the Project
+### 1. Create `.env` file in root directory
 
 ```bash
-# Clone the repository
-git clone <repo-url>
-cd BE-Envirolytics
-
-# Create environment file
-cp .env.example .env
-
-# Start all services
-docker-compose up -d
-
-# Check service health
-curl http://localhost/health
-```
-
-### Environment Variables
-
-Create a `.env` file in the root directory:
-
-```env
-# Auth Service
-SECRET_KEY=your-super-secret-key-change-in-production
+cat > .env << 'EOF'
+# Django Settings
 DEBUG=True
-ALLOWED_HOSTS=localhost,127.0.0.1
+SECRET_KEY=dev_secret_key_unsafe_change_in_production
+
+# JWT Token Lifetimes (in minutes/days)
 JWT_ACCESS_TOKEN_LIFETIME=15
 JWT_REFRESH_TOKEN_LIFETIME=1
 
-# Database
-DATABASE_URL=postgresql://user:password@postgres:5432/envirolytics_db
+# Auth Service Database
+DB_NAME=auth_db
+DB_USER=auth_user
+DB_PASSWORD=auth_password
 
-# Services
-AUTH_SERVICE_URL=http://auth-service:8000
-DATA_SERVICE_URL=http://data-service:8001
-MONITORING_SERVICE_URL=http://monitoring-service:8002
+# Allowed Hosts
+ALLOWED_HOSTS=localhost,127.0.0.1,nginx
+EOF
 ```
 
----
+### 2. Create `.env` files in each service
 
-## Building a New Microservice
+**services/auth-service/.env:**
+```bash
+cat > services/auth-service/.env << 'EOF'
+DEBUG=True
+SECRET_KEY=dev_secret_key_unsafe_change_in_production
+JWT_ACCESS_TOKEN_LIFETIME=15
+JWT_REFRESH_TOKEN_LIFETIME=1
+DB_NAME=auth_db
+DB_USER=auth_user
+DB_PASSWORD=auth_password
+DB_HOST=auth-db
+DB_PORT=5432
+EOF
+```
 
-Follow this guide to create a new microservice (e.g., `data-service`, `monitoring-service`).
+**services/campaign-service/.env:**
+```bash
+cat > services/campaign-service/.env << 'EOF'
+DEBUG=True
+SECRET_KEY=dev_secret_key_unsafe_change_in_production
+JWT_ACCESS_TOKEN_LIFETIME=15
+JWT_REFRESH_TOKEN_LIFETIME=1
+DB_NAME=campaign_db
+DB_USER=campaign_user
+DB_PASSWORD=campaign_password
+DB_HOST=campaign-db
+DB_PORT=5432
+EOF
+```
 
-### Step 1: Create the Service Directory Structure
+## Running the Application
+
+### 1. Start All Services
 
 ```bash
-mkdir -p services/your-service/{your_app,apps}
-touch services/your-service/requirements.txt
-touch services/your-service/manage.py
-touch services/your-service/Dockerfile
+docker-compose up -d
 ```
 
-Your service structure should look like:
-
+**Output:**
 ```
-services/your-service/
-├── your_app/                      # Django app (business logic)
-│   ├── __init__.py
-│   ├── apps.py
-│   ├── models.py
-│   ├── views.py
-│   ├── serializers.py
-│   ├── urls.py
-│   ├── permissions.py
-│   ├── migrations/
-│   └── tests.py
-├── apps/                          # Django project (settings)
-│   ├── __init__.py
-│   ├── settings.py
-│   ├── urls.py
-│   ├── wsgi.py
-│   └── asgi.py
-├── manage.py
-├── Dockerfile
-└── requirements.txt
+[+] Running 7/7
+ ✔ Network envirolytics_app-network          Created
+ ✔ Volume "envirolytics_auth_db_data"        Created
+ ✔ Volume "envirolytics_campaign_db_data"    Created
+ ✔ Container auth-db                         Started
+ ✔ Container campaign-db                     Started
+ ✔ Container auth-service                    Started
+ ✔ Container campaign-service                Started
+ ✔ Container nginx-gateway                   Started
 ```
 
-### Step 2: Create Requirements File
+### 2. Check Service Status
 
-```services/your-service/requirements.txt#L1-10
-Django>=4.2
-djangorestframework
-django-environ
-psycopg2-binary
-uuid6
-djangorestframework-simplejwt
-requests
+**Option A: Watch containers in real-time**
+
+```bash
+watch -n 1 docker ps
 ```
 
-### Step 3: Create Django Settings
+This refreshes every 1 second. You should see:
+```
+CONTAINER ID   IMAGE              STATUS              PORTS
+abc123...      postgres:17-alpine Up 2 minutes
+def456...      postgres:17-alpine Up 2 minutes
+ghi789...      custom/auth        Up 2 minutes
+jkl012...      custom/campaign    Up 2 minutes
+mno345...      nginx:alpine       Up 2 minutes
+```
 
-```services/your-service/apps/settings.py#L1-100
-from pathlib import Path
-from datetime import timedelta
-import environ
+Press `q` to exit.
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+**Option B: One-time check**
 
-env = environ.Env()
-environ.Env.read_env(BASE_DIR.parent.parent / ".env")
+```bash
+docker ps
+```
 
-SECRET_KEY = env("SECRET_KEY")
-DEBUG = env.bool("DEBUG", default=False)
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost'])
+### 3. View Logs
 
-INSTALLED_APPS = [
-    'django.contrib.admin',
-    'django.contrib.auth',
-    'django.contrib.contenttypes',
-    'django.contrib.sessions',
-    'django.contrib.messages',
-    'django.contrib.staticfiles',
-    'rest_framework',
-    'rest_framework_simplejwt',
-    'your_app',  # Replace with your app name
-]
+#### View all service logs together
 
-REST_FRAMEWORK = {
-    'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
-    ),
+```bash
+docker-compose logs -f
+```
+
+This shows logs from all services. Press `Ctrl+C` to exit.
+
+#### View specific service logs
+
+```bash
+# Auth service
+docker logs -f auth-service
+
+# Campaign service
+docker logs -f campaign-service
+
+# Nginx gateway
+docker logs -f nginx-gateway
+
+# Auth database
+docker logs -f auth-db
+```
+
+#### Follow logs with timestamps
+
+```bash
+docker-compose logs -f --timestamps
+```
+
+#### View last N lines
+
+```bash
+# Last 50 lines of auth-service
+docker logs --tail 50 auth-service
+
+# Last 100 lines of all services
+docker-compose logs --tail 100
+```
+
+### 4. Test Health Check
+
+```bash
+curl http://localhost/health
+```
+
+Expected response:
+```
+healthy
+```
+
+## Testing the API
+
+### Step 1: Register a User
+
+```bash
+curl -X POST http://localhost/api/auth/users/ \
+  -H "Content-Type: application/json" \
+  -d '{
+    "username": "testuser",
+    "password": "testpass123",
+    "email": "test@example.com",
+    "first_name": "Test",
+    "last_name": "User",
+    "role": "local_government"
+  }'
+```
+
+**Response:**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "username": "testuser",
+  "email": "test@example.com",
+  "first_name": "Test",
+  "last_name": "User",
+  "role": "local_government",
+  "status": "active",
+  "created_at": "2025-12-11T12:30:00Z",
+  "updated_at": "2025-12-11T12:30:00Z"
 }
-
-SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=env.int('JWT_ACCESS_TOKEN_LIFETIME', default=15)),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=env.int('JWT_REFRESH_TOKEN_LIFETIME', default=1)),
-    'ALGORITHM': 'HS256',
-    'SIGNING_KEY': SECRET_KEY,
-    'AUTH_HEADER_TYPES': ('Bearer',),
-}
-
-MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware',
-    'django.contrib.sessions.middleware.SessionMiddleware',
-    'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
-    'django.contrib.auth.middleware.AuthenticationMiddleware',
-    'django.contrib.messages.middleware.MessageMiddleware',
-    'django.middleware.clickjacking.XFrameOptionsMiddleware',
-]
-
-ROOT_URLCONF = 'apps.urls'
-
-TEMPLATES = [
-    {
-        'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
-        'APP_DIRS': True,
-        'OPTIONS': {
-            'context_processors': [
-                'django.template.context_processors.request',
-                'django.template.context_processors.debug',
-                'django.template.context_processors.http',
-                'django.template.context_processors.media',
-                'django.template.context_processors.static',
-                'django.template.context_processors.tz',
-                'django.contrib.auth.context_processors.auth',
-                'django.contrib.messages.context_processors.messages',
-            ],
-        },
-    },
-]
-
-WSGI_APPLICATION = 'apps.wsgi.application'
-
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': env('DB_NAME', default='your_service_db'),
-        'USER': env('DB_USER', default='postgres'),
-        'PASSWORD': env('DB_PASSWORD', default='password'),
-        'HOST': env('DB_HOST', default='postgres'),
-        'PORT': env('DB_PORT', default='5432'),
-    }
-}
-
-AUTH_PASSWORD_VALIDATORS = [
-    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
-]
-
-LANGUAGE_CODE = 'en-us'
-TIME_ZONE = 'UTC'
-USE_I18N = True
-USE_TZ = True
-
-STATIC_URL = '/static/'
-DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 ```
 
-### Step 4: Create Main URLs File
-
-```services/your-service/apps/urls.py#L1-20
-from django.urls import path, include
-from django.contrib import admin
-
-urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('api/your-service/', include('your_app.urls')),
-]
-```
-
-### Step 5: Create App URLs File
-
-```services/your-service/your_app/urls.py#L1-15
-from django.urls import path
-from . import views
-
-urlpatterns = [
-    # Example endpoints - replace with your actual endpoints
-    path('data/', views.DataListCreateView.as_view(), name='data-list'),
-    path('data/<int:id>/', views.DataDetailView.as_view(), name='data-detail'),
-]
-```
-
-### Step 6: Create Models
-
-```services/your-service/your_app/models.py#L1-50
-from django.db import models
-from uuid import uuid4
-
-class YourModel(models.Model):
-    """
-    Example model for your service.
-    Replace with your actual business logic models.
-    """
-    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
-    
-    # User context (comes from Nginx headers)
-    created_by_user_id = models.UUIDField(help_text="User ID from auth-service")
-    
-    # Your data fields
-    name = models.CharField(max_length=255)
-    description = models.TextField(blank=True)
-    
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-    
-    class Meta:
-        ordering = ['-created_at']
-    
-    def __str__(self):
-        return self.name
-```
-
-### Step 7: Create Serializers
-
-```services/your-service/your_app/serializers.py#L1-30
-from rest_framework import serializers
-from .models import YourModel
-
-class YourModelSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = YourModel
-        fields = [
-            'id',
-            'name',
-            'description',
-            'created_by_user_id',
-            'created_at',
-            'updated_at',
-        ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
-```
-
-### Step 8: Create Views with Authentication
-
-```services/your-service/your_app/views.py#L1-80
-from rest_framework import generics, status
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
-from .models import YourModel
-from .serializers import YourModelSerializer
-
-
-class DataListCreateView(generics.ListCreateAPIView):
-    """
-    List all data or create new data.
-    
-    JWT Authentication:
-    - Nginx verifies the JWT token
-    - Adds X-User-ID header with user's UUID
-    - Add X-Username header with username
-    - Add X-User-Role header with user role
-    """
-    queryset = YourModel.objects.all()
-    serializer_class = YourModelSerializer
-    permission_classes = [AllowAny]  # Nginx handles auth validation
-    
-    def perform_create(self, serializer):
-        """
-        Called when creating a new object.
-        Extract user info from headers set by Nginx.
-        """
-        user_id = self.request.META.get('HTTP_X_USER_ID')
-        
-        if not user_id:
-            return Response(
-                {'error': 'Missing user information'},
-                status=status.HTTP_401_UNAUTHORIZED
-            )
-        
-        serializer.save(created_by_user_id=user_id)
-    
-    def get_queryset(self):
-        """
-        Optional: Filter data by user or role.
-        """
-        user_role = self.request.META.get('HTTP_X_USER_ROLE')
-        
-        # Admins see all data
-        if user_role == 'ADMIN':
-            return YourModel.objects.all()
-        
-        # Regular users see only their own data
-        user_id = self.request.META.get('HTTP_X_USER_ID')
-        return YourModel.objects.filter(created_by_user_id=user_id)
-
-
-class DataDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """
-    Retrieve, update, or delete a specific data object.
-    """
-    queryset = YourModel.objects.all()
-    serializer_class = YourModelSerializer
-    lookup_field = 'id'
-    permission_classes = [AllowAny]
-    
-    def check_object_permissions(self, request, obj):
-        """
-        Verify user owns the object or is an admin.
-        """
-        user_id = request.META.get('HTTP_X_USER_ID')
-        user_role = request.META.get('HTTP_X_USER_ROLE')
-        
-        if user_role == 'ADMIN':
-            return  # Admin can access anything
-        
-        if str(obj.created_by_user_id) != str(user_id):
-            return Response(
-                {'error': 'You do not have permission to access this resource'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-```
-
-### Step 9: Create Dockerfile
-
-```services/your-service/Dockerfile#L1-25
-FROM python:3.11-slim
-
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y libpq-dev gcc && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements and install dependencies
-COPY services/your-service/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy service code
-COPY services/your-service/ .
-
-# Copy shared utilities if needed
-COPY shared/ /app/shared/
-
-# Run migrations and start server
-CMD ["sh", "-c", "python manage.py migrate && python manage.py runserver 0.0.0.0:8001"]
-```
-
-### Step 10: Add to Docker Compose
-
-Update your `docker-compose.yml` to include the new service:
-
-```docker-compose.yml#L50-70
-  your-service:
-    build:
-      context: .
-      dockerfile: services/your-service/Dockerfile
-    container_name: your-service
-    environment:
-      - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY}
-      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/your_service_db
-    ports:
-      - "8001:8001"
-    depends_on:
-      - postgres
-    networks:
-      - envirolytics-network
-    restart: unless-stopped
-```
-
-Update Nginx configuration to include your service:
-
-```nginx/nginx.conf#L100-120
-        # ==================== YOUR SERVICE (Protected) ====================
-        location /api/your-service/ {
-            auth_request /auth_verify;
-            auth_request_set $user_id $upstream_http_x_user_id;
-            auth_request_set $username $upstream_http_x_username;
-            auth_request_set $user_role $upstream_http_x_user_role;
-
-            proxy_pass http://your-service:8001;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            proxy_set_header X-User-ID $user_id;
-            proxy_set_header X-Username $username;
-            proxy_set_header X-User-Role $user_role;
-            proxy_set_header Authorization $http_authorization;
-        }
-```
-
----
-
-## JWT Authentication Integration
-
-### How JWT Authentication Works in This Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                          Client Application                      │
-│                                                                   │
-│  1. Sends credentials to /api/auth/token/                        │
-│  2. Receives JWT token in response                               │
-│  3. Includes JWT in Authorization header for all requests        │
-└──────────────────────┬──────────────────────────────────────────┘
-                       │
-                       │ Authorization: Bearer <JWT>
-                       ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                    Nginx Reverse Proxy (Port 80)                 │
-│                                                                   │
-│  1. Intercepts request                                           │
-│  2. Extracts JWT from Authorization header                       │
-│  3. Calls internal /auth_verify endpoint                         │
-│  4. Waits for response before forwarding                         │
-└──────────────────┬───────────────────────────────────────────────┘
-                   │
-                   │ Forwards JWT for verification
-                   ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                      Auth Service (Port 8000)                    │
-│                                                                   │
-│  /api/auth/verify/  (Internal endpoint)                          │
-│  ├─ Validates JWT signature                                      │
-│  ├─ Checks token expiration                                      │
-│  └─ Returns 200 with user info OR 401 if invalid                │
-└──────────────────┬───────────────────────────────────────────────┘
-                   │
-         ┌─────────▼──────────┐
-         │ Valid? (200 OK)    │
-         └─────────┬──────────┘
-                   │
-       ┌───────────▼─────────────────┐
-       │ YES: Add headers & forward  │
-       │ NO: Return 401 Unauthorized │
-       └───────────┬─────────────────┘
-                   │
-                   │ X-User-ID: <uuid>
-                   │ X-Username: <name>
-                   │ X-User-Role: <role>
-                   │ Authorization: Bearer <JWT>
-                   ▼
-┌──────────────────────────────────────────────────────────────────┐
-│             Your Microservice (e.g., data-service)               │
-│                                                                   │
-│  Reads user context from headers:                                │
-│  user_id = request.META.get('HTTP_X_USER_ID')                   │
-│  username = request.META.get('HTTP_X_USERNAME')                  │
-│  role = request.META.get('HTTP_X_USER_ROLE')                    │
-│                                                                   │
-│  Implements business logic with user context                     │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Step 1: Authenticate (Get JWT Token)
+### Step 2: Get JWT Token
 
 ```bash
 curl -X POST http://localhost/api/auth/token/ \
   -H "Content-Type: application/json" \
   -d '{
-    "username": "john_doe",
-    "password": "password123"
+    "username": "testuser",
+    "password": "testpass123"
   }'
 ```
 
 **Response:**
-
 ```json
 {
-  "refresh": "eyJ0eXAiOiJKV1QiLCJhbGc...",
-  "access": "eyJ0eXAiOiJKV1QiLCJhbGc...",
-  "username": "john_doe",
-  "first_name": "John",
+  "access": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+  "refresh": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+  "username": "testuser",
+  "first_name": "Test",
   "id": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 
-### Step 2: Use JWT in Your Requests
+**Save the `access` token** for the next steps!
 
-Include the `access` token in the `Authorization` header:
-
-```bash
-curl -X GET http://localhost/api/your-service/data/ \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGc..."
-```
-
-### Step 3: Handle User Context in Your Views
-
-```services/your-service/your_app/views.py#L1-40
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
-from rest_framework import status
-
-@api_view(['GET'])
-@permission_classes([AllowAny])  # Nginx already validated JWT
-def get_user_data(request):
-    """
-    Extract user information from headers set by Nginx.
-    These headers are only present if JWT was valid.
-    """
-    # Get user info from Nginx headers
-    user_id = request.META.get('HTTP_X_USER_ID')
-    username = request.META.get('HTTP_X_USERNAME')
-    user_role = request.META.get('HTTP_X_USER_ROLE')
-    
-    # Validate headers exist
-    if not all([user_id, username, user_role]):
-        return Response(
-            {'error': 'Missing authentication headers'},
-            status=status.HTTP_401_UNAUTHORIZED
-        )
-    
-    # Your business logic here
-    return Response({
-        'message': f'Hello, {username}!',
-        'user_id': user_id,
-        'role': user_role,
-    }, status=status.HTTP_200_OK)
-```
-
-### Step 4: Refresh Token
-
-Tokens expire after 15 minutes (configurable). Refresh them with:
+### Step 3: Test Protected Endpoint (Campaign Service)
 
 ```bash
-curl -X POST http://localhost/api/auth/token/refresh/ \
-  -H "Content-Type: application/json" \
-  -d '{
-    "refresh": "eyJ0eXAiOiJKV1QiLCJhbGc..."
-  }'
+# Replace TOKEN with your access token from Step 2
+curl http://localhost/api/campaign/campaigns/ \
+  -H "Authorization: Bearer TOKEN"
 ```
 
----
-
-## Architecture Overview
-
-### Service Responsibilities
-
-| Service | Port | Purpose |
-|---------|------|---------|
-| **auth-service** | 8000 | User authentication, JWT generation, token verification |
-| **data-service** | 8001 | Data ingestion, storage, and retrieval |
-| **monitoring-service** | 8002 | Monitoring, alerts, and reporting |
-| **nginx** | 80 | API Gateway, request routing, JWT validation |
-| **postgres** | 5432 | Shared or service-specific databases |
-
-### Key Features
-
-- **Centralized Authentication**: All JWT validation happens via `auth-service`
-- **API Gateway**: Nginx handles routing and enforces authentication
-- **Stateless Design**: Services don't store user sessions
-- **Scalable**: Services can be scaled independently
-- **User Context Propagation**: User info passed via headers to all services
-
----
-
-## Common Tasks
-
-### Creating a New Endpoint
-
-```services/your-service/your_app/views.py#L1-35
-from rest_framework import generics
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
-from rest_framework import status
-
-class MyDataListView(generics.ListCreateAPIView):
-    permission_classes = [AllowAny]  # Nginx validates JWT
-    
-    def get(self, request, *args, **kwargs):
-        # Get user from headers
-        user_id = request.META.get('HTTP_X_USER_ID')
-        username = request.META.get('HTTP_X_USERNAME')
-        
-        # Your logic here
-        data = self.fetch_user_data(user_id)
-        
-        return Response({
-            'data': data,
-            'user': username
-        }, status=status.HTTP_200_OK)
-    
-    def fetch_user_data(self, user_id):
-        # Query your database
-        pass
+Expected response (empty list if no campaigns):
+```json
+[]
 ```
 
-### Checking User Role
-
-```services/your-service/your_app/views.py#L1-30
-def is_admin(request):
-    """Check if user is an admin"""
-    return request.META.get('HTTP_X_USER_ROLE') == 'ADMIN'
-
-def get_user_id(request):
-    """Get authenticated user's UUID"""
-    return request.META.get('HTTP_X_USER_ID')
-
-@api_view(['DELETE'])
-@permission_classes([AllowAny])
-def delete_resource(request, resource_id):
-    if not is_admin(request):
-        return Response(
-            {'error': 'Only admins can delete'},
-            status=status.HTTP_403_FORBIDDEN
-        )
-    # Delete logic here
-    return Response(status=status.HTTP_204_NO_CONTENT)
-```
-
-### Filtering by User
-
-```services/your-service/your_app/views.py#L1-25
-class UserDataListView(generics.ListAPIView):
-    permission_classes = [AllowAny]
-    
-    def get_queryset(self):
-        user_id = self.request.META.get('HTTP_X_USER_ID')
-        user_role = self.request.META.get('HTTP_X_USER_ROLE')
-        
-        queryset = MyModel.objects.all()
-        
-        # Admins see everything
-        if user_role == 'ADMIN':
-            return queryset
-        
-        # Regular users see only their data
-        return queryset.filter(created_by_user_id=user_id)
-```
-
----
-
-## Deployment
-
-### Production Checklist
-
-- [ ] Set `DEBUG=False` in `.env`
-- [ ] Use a strong `SECRET_KEY`
-- [ ] Set `ALLOWED_HOSTS` to your domain
-- [ ] Use PostgreSQL (not SQLite)
-- [ ] Set up HTTPS with certificates
-- [ ] Configure proper logging
-- [ ] Set up monitoring and alerts
-- [ ] Backup databases regularly
-
-### Build and Push Docker Images
+### Step 4: Test Without Token (Should Fail)
 
 ```bash
-# Build services
-docker-compose build
-
-# Push to registry
-docker tag auth-service:latest your-registry/auth-service:latest
-docker push your-registry/auth-service:latest
+curl http://localhost/api/campaign/campaigns/
 ```
 
-### Deploy to Production
+Expected response (401 Unauthorized):
+```json
+{
+  "detail": "Authentication credentials were not provided."
+}
+```
+
+### Step 5: Test With Invalid Token (Should Fail)
 
 ```bash
-# Pull latest images
-docker-compose pull
-
-# Start services
-docker-compose up -d
-
-# Check health
-curl https://your-domain/health
+curl http://localhost/api/campaign/campaigns/ \
+  -H "Authorization: Bearer invalid_token"
 ```
 
----
+Expected response (401 Unauthorized):
+```json
+{
+  "detail": "Given token not valid for any token type"
+}
+```
+
+## Useful Docker Commands
+
+### View container details
+
+```bash
+# Inspect a specific container
+docker inspect auth-service
+
+# View container resource usage
+docker stats
+
+# Watch container stats update every 2 seconds
+watch -n 2 docker stats
+```
+
+### Access container shell
+
+```bash
+# Access auth-service Django shell
+docker exec -it auth-service python manage.py shell
+
+# Access campaign-service Django shell
+docker exec -it campaign-service python manage.py shell
+
+# Access auth-db PostgreSQL
+docker exec -it auth-db psql -U auth_user -d auth_db
+```
+
+### Database operations
+
+```bash
+# Run migrations manually
+docker exec auth-service python manage.py migrate
+
+# Create superuser
+docker exec -it auth-service python manage.py createsuperuser
+
+# View database tables
+docker exec -it auth-db psql -U auth_user -d auth_db -c "\dt"
+```
+
+### Clean up
+
+```bash
+# Stop all services
+docker-compose down
+
+# Stop and remove volumes (WARNING: deletes data!)
+docker-compose down -v
+
+# Remove all stopped containers
+docker container prune
+
+# Remove unused images
+docker image prune
+```
 
 ## Troubleshooting
 
-### 401 Unauthorized on Protected Endpoints
+### Service won't start
 
-**Problem**: Getting 401 even with valid JWT
+Check logs:
+```bash
+docker logs auth-service
+docker logs campaign-service
+docker logs nginx-gateway
+```
 
-**Solutions**:
-1. Verify JWT is included in `Authorization: Bearer <token>` header
-2. Check token hasn't expired
-3. Verify Nginx auth_request endpoint is working: `curl http://localhost/api/auth/verify/`
-4. Check Nginx logs: `docker logs nginx-gateway`
+### Connection refused errors
 
-### Missing User Headers
+Make sure all services are healthy:
+```bash
+docker ps
 
-**Problem**: `HTTP_X_USER_ID` is None in views
+# Look for "Up" status, not "Restarting"
+```
 
-**Solutions**:
-1. Ensure JWT is valid (request `/api/auth/verify/`)
-2. Check Nginx configuration has `auth_request` directive
-3. Verify `auth_request_set` directives are present in Nginx config
-4. Check auth-service logs
+### Database connection errors
 
-### Service Can't Connect to Postgres
+Check if databases are ready:
+```bash
+docker logs auth-db
+docker logs campaign-db
 
-**Problem**: Database connection errors
+# Or test connection
+docker exec -it auth-db pg_isready -U auth_user
+```
 
-**Solutions**:
-1. Verify postgres container is running: `docker ps | grep postgres`
-2. Check DATABASE_URL in `.env` is correct
-3. Ensure all services are on same network: `docker network ls`
-4. Check postgres logs: `docker logs postgres-auth`
+### Nginx routing issues
 
----
+Check nginx configuration:
+```bash
+docker exec nginx-gateway nginx -t
 
-## Contributing
+# View nginx error log
+docker logs nginx-gateway
+```
 
-When adding new services:
+## Development Workflow
 
-1. Follow the directory structure in `services/your-service/`
-2. Use JWT authentication via Nginx (no session storage)
-3. Read user context from `HTTP_X_USER_*` headers
-4. Add service to `docker-compose.yml`
-5. Update Nginx configuration
-6. Document new endpoints in service README
+### Hot reload code changes
 
----
+The services have volume mounts for hot reload:
+```yaml
+volumes:
+  - ./services/auth-service:/app    # Code changes reload automatically
+  - ./shared:/app/shared
+```
 
-## API Reference
+Simply edit your Python files and save — Django will reload automatically.
 
-### Auth Service Endpoints
+### Restart a single service
 
-| Method | Endpoint | Auth | Purpose |
-|--------|----------|------|---------|
-| POST | `/api/auth/token/` | None | Get JWT tokens (login) |
-| POST | `/api/auth/token/refresh/` | None | Refresh expired access token |
-| GET | `/api/auth/verify/` | JWT | Internal verification (Nginx only) |
-| POST | `/api/auth/users/` | None | Register new user |
-| GET | `/api/auth/users/` | ADMIN | List all users |
-| GET | `/api/auth/users/<id>/` | JWT | Get user details |
-| PUT | `/api/auth/users/<id>/` | JWT | Update user |
-| DELETE | `/api/auth/users/<id>/` | JWT | Delete user |
+```bash
+docker-compose restart auth-service
+docker-compose restart campaign-service
+```
 
----
+### Rebuild a service (if dependencies change)
 
-## Support
+```bash
+docker-compose up -d --build auth-service
+```
 
-For issues or questions:
-1. Check logs: `docker logs <service-name>`
-2. Review this README's Troubleshooting section
-3. Create an issue in the repository
+## API Endpoints Summary
+
+| Method | Endpoint | Auth Required | Purpose |
+|--------|----------|---------------|---------|
+| POST | `/api/auth/users/` | ❌ | Register new user |
+| POST | `/api/auth/token/` | ❌ | Get JWT token |
+| POST | `/api/auth/token/refresh/` | ❌ | Refresh expired token |
+| GET | `/api/auth/users/{id}/` | ✅ | Get user details |
+| PUT | `/api/auth/users/{id}/` | ✅ | Update user |
+| DELETE | `/api/auth/users/{id}/` | ✅ | Delete user |
+| GET | `/api/campaign/campaigns/` | ✅ | List campaigns |
+| POST | `/api/campaign/campaigns/create/` | ✅ | Create campaign |
+| GET | `/api/campaign/campaigns/{id}/` | ✅ | Get campaign details |
+| GET | `/health` | ❌ | Health check |
+
+## Security Notes
+
+⚠️ **Development Only:**
+- `SECRET_KEY` is hardcoded in `.env` — use environment secrets in production
+- `DEBUG=True` exposes sensitive information — set to `False` in production
+- Ports 5432, 5433 are exposed for development — remove in production
+- Change default database credentials
+
+## Next Steps
+
+1. ✅ Services are running on Docker
+2. ✅ Nginx is routing requests correctly
+3. ✅ JWT authentication is working
+4. Next: Add more campaign endpoints and implement permission classes
+5. Next: Set up automated tests
+6. Next: Deploy to production with proper SSL/TLS certificates
+```

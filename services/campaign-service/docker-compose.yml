@@ -1,0 +1,61 @@
+
+
+services:
+  
+  # --- DATABASE SERVICE ---
+  campaign-db:
+    image: postgres:17-alpine
+    container_name: campaign-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-campaign_db}
+      POSTGRES_USER: ${DB_USER:-campaign_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-campaign_password}
+    ports:
+      - "5433:5432"
+    volumes:
+      - campaign_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-campaign_user} -d ${DB_NAME:-campaign_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- CAMPAIGN SERVICE (DJANGO) ---
+  campaign-service:
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+    container_name: campaign-service
+    restart: on-failure
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${DB_NAME:-campaign_db}
+      DB_USER: ${DB_USER:-campaign_user}
+      DB_PASSWORD: ${DB_PASSWORD:-campaign_password}
+      DB_HOST: campaign-db
+      DB_PORT: 5432
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./:/app
+      - ./shared:/app/shared
+    depends_on:
+      campaign-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8001"
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  campaign_db_data:

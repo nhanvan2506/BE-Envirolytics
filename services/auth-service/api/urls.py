@@ -9,5 +9,5 @@ urlpatterns = [
         name='user-detail'),
     path('token/', views.CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('token/refresh/', views.TokenRefreshView.as_view(), name='token_refresh'),
-    path('verify', views.verify_token, name='verify_token'),
+    # path('verify', views.verify_token, name='verify_token'),
 ]
