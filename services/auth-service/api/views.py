@@ -47,19 +47,19 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
     permission_classes = [AllowAny]
 
-@api_view(['GET'])
-@permission_classes([IsAuthenticated])
-def verify_token(request):
-    """
-    Endpoint for Nginx to verify JWT tokens.
-    Returns 200 if valid, 401 if invalid.
-    """
-    return Response({
-        'user_id': str(request.user.id),
-        'username': request.user.username,
-        'role': request.user.role,
-        'status': request.user.status,
-    }, status=status.HTTP_200_OK)
+# @api_view(['GET'])
+# @permission_classes([IsAuthenticated])
+# def verify_token(request):
+#     """
+#     Endpoint for Nginx to verify JWT tokens.
+#     Returns 200 if valid, 401 if invalid.
+#     """
+#     return Response({
+#         'user_id': str(request.user.id),
+#         'username': request.user.username,
+#         'role': request.user.role,
+#         'status': request.user.status,
+#     }, status=status.HTTP_200_OK)
 
 class UserListCreateView(generics.ListCreateAPIView):
     queryset = User.objects.all()
