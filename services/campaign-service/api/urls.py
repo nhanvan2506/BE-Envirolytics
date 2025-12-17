@@ -1,15 +1,89 @@
 from django.urls import path
-from uuid6 import uuid7
-from . import views
+
+from .views import activity_views, campaign_views, participation_views
 
 urlpatterns = [
-    path('campaigns/', views.CampaignListView.as_view(), name='campaign-list'),
-    path('campaigns/create/', views.CampaignCreateView.as_view(), name='campaign-create'), 
-    path('campaigns/<uuid:pk>/', views.CampaignDetailView.as_view(), name='campaign-detail'),
-    path('campaigns/<uuid:pk>/activities/', views.CampaignActivityListView.as_view(), name='campaign-activity-list'),
-    path('campaigns/<uuid:pk>/activities/<uuid:activity_pk>/', views.CampaignActivityDetailView.as_view(), name='campaign-activity-detail'),
-    path('campaigns/<uuid:pk>/activities/<uuid:activity_pk>/participants/', views.ActivityParticipantListView.as_view(), name='activity-participant-list'),
-    path('campaigns/<uuid:pk>/activities/<uuid:activity_pk>/participants/create/', views.ActivityParticipantCreateView.as_view(), name='activity-participant-create'),
-    path('campaigns/<uuid:pk>/activities/<uuid:activity_pk>/participants/<uuid:participant_pk>/', views.ActivityParticipantRetrieveUpdateDestroyView.as_view(), name='activity-participant-detail'),
-    path('campaigns/<uuid:pk>/activities/<uuid:activity_pk>/participants/<uuid:participant_pk>/detail/', views.ActivityParticipantDetailView.as_view(), name='activity-participant-detail'),
+    # ============================================================
+    # CAMPAIGN ENDPOINTS
+    # ============================================================
+    # List campaigns with filtering, search, and lazy loading
+    # GET /api/campaign/?search=cleanup&region_id=1&categories=community&ordering=-created_at&page=1&page_size=10
+    path("", campaign_views.CampaignListView.as_view(), name="campaign-list"),
+    # Create a new campaign (requires IsLocalGovernment permission)
+    # POST /api/campaign/create/
+    path(
+        "create/", campaign_views.CampaignCreateView.as_view(), name="campaign-create"
+    ),
+    # Retrieve campaign details (read-only, anyone can access)
+    # GET /api/campaign/{campaign_id}/
+    path(
+        "<uuid:pk>/",
+        campaign_views.CampaignDetailView.as_view(),
+        name="campaign-detail",
+    ),
+    # Alternative: Retrieve, Update, Delete campaign (owner only)
+    # Uncomment the line below and comment out CampaignDetailView to enable full CRUD
+    # path('<uuid:pk>/', campaign_views.CampaignRetrieveUpdateDestroyView.as_view(), name='campaign-detail'),
+    # ============================================================
+    # ACTIVITY ENDPOINTS (nested under campaigns)
+    # ============================================================
+    # List activities for a specific campaign
+    # GET /api/campaign/{campaign_id}/activity/
+    path(
+        "<uuid:pk>/activity/",
+        activity_views.CampaignActivityListView.as_view(),
+        name="campaign-activity-list",
+    ),
+    # Create a new activity for a campaign
+    # POST /api/campaign/{campaign_id}/activity/create/
+    path(
+        "<uuid:pk>/activity/create/",
+        activity_views.ActivityCreateView.as_view(),
+        name="campaign-activity-create",
+    ),
+    # Retrieve, Update, Delete a specific activity
+    # GET/PUT/DELETE /api/campaign/{campaign_id}/activity/{activity_id}/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/",
+        activity_views.CampaignActivityDetailView.as_view(),
+        name="campaign-activity-detail",
+    ),
+    # ============================================================
+    # PARTICIPATION ENDPOINTS (nested under activities)
+    # ============================================================
+    # List participants for a specific activity
+    # GET /api/campaign/{campaign_id}/activity/{activity_id}/participants/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/",
+        participation_views.ActivityParticipantListView.as_view(),
+        name="activity-participant-list",
+    ),
+    # Create participation entry (join activity)
+    # POST /api/campaign/{campaign_id}/activity/{activity_id}/participants/create/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/create/",
+        participation_views.ActivityParticipantCreateView.as_view(),
+        name="activity-participant-create",
+    ),
+    # Check if user joined activity
+    # GET /api/campaign/{campaign_id}/activity/{activity_id}/check-joined/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/check-joined/",
+        participation_views.ActivityParticipantCheckJoinedView.as_view(),
+        name="activity-participant-check-joined",
+    ),
+    # Retrieve, Update, Delete a specific participant (owner/admin only)
+    # GET/PUT/DELETE /api/campaign/{campaign_id}/activity/{activity_id}/participants/{participant_id}/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/",
+        participation_views.ActivityParticipantRetrieveUpdateDestroyView.as_view(),
+        name="activity-participant-update-destroy",
+    ),
+    # Retrieve participant details (read-only, anyone can access)
+    # GET /api/campaign/{campaign_id}/activity/{activity_id}/participants/{participant_id}/detail/
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/detail/",
+        participation_views.ActivityParticipantDetailView.as_view(),
+        name="activity-participant-detail",
+    ),
 ]
