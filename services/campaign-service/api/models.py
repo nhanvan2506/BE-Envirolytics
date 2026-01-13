@@ -2,56 +2,141 @@ from django.db import models
 from uuid6 import uuid7
 
 
-# Create your models here.
 class Campaign(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     creator_gov_id = models.UUIDField(default=uuid7, editable=False)
+    creator_name = models.CharField(max_length=255, default="Unknown User")
     title = models.CharField(max_length=100)
     description = models.TextField()
     start_at = models.DateField()
     end_at = models.DateField()
     region_id = models.IntegerField()
-    status = models.CharField(max_length=20, choices=[('draft', 'Draft'),
-                                                        ('published', 'Published'),
-                                                        ('in_progress', 'In Progress'),
-                                                        ('completed', 'Completed'),
-                                                        ('cancelled', 'Cancelled'),
-                                                        ('archived', 'Archived')])
+    status = models.CharField(
+        max_length=20,
+        choices=[
+            ("draft", "Draft"),
+            ("published", "Published"),
+            ("in_progress", "In Progress"),
+            ("completed", "Completed"),
+            ("cancelled", "Cancelled"),
+            ("archived", "Archived"),
+        ],
+    )
+    categories = models.CharField(
+        max_length=20,
+        choices=[
+            ("community", "Community"),
+            ("charity", "Charity"),
+            ("environment", "Environment"),
+        ],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            # Single column indexes for individual filters
+            models.Index(fields=["creator_gov_id"]),
+            models.Index(fields=["region_id"]),
+            models.Index(fields=["status"]),
+            models.Index(fields=["categories"]),
+            models.Index(fields=["start_at"]),
+            models.Index(fields=["end_at"]),
+            models.Index(fields=["-created_at"]),
+            # Composite indexes for common multi-filter combinations
+            models.Index(fields=["region_id", "-created_at"]),
+            models.Index(fields=["categories", "-created_at"]),
+            models.Index(fields=["creator_gov_id", "-created_at"]),
+            models.Index(fields=["region_id", "categories", "-created_at"]),
+            models.Index(fields=["region_id", "start_at", "end_at", "-created_at"]),
+            models.Index(fields=["categories", "start_at", "end_at", "-created_at"]),
+            models.Index(
+                fields=["region_id", "categories", "start_at", "end_at", "-created_at"]
+            ),
+            models.Index(fields=["creator_gov_id", "region_id", "-created_at"]),
+            models.Index(fields=["creator_gov_id", "categories", "-created_at"]),
+            models.Index(
+                fields=["creator_gov_id", "region_id", "categories", "-created_at"]
+            ),
+        ]
+
     def __str__(self):
-        return self.name
+        return self.title
+
 
 class Activity(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    campaign_id = models.ForeignKey(Campaign, on_delete=models.CASCADE)
+    campaign = models.ForeignKey(
+        Campaign, on_delete=models.CASCADE, related_name="activities"
+    )
     title = models.CharField(max_length=100)
     description = models.TextField()
-    status = models.CharField(max_length=20, choices=[('planned', 'Planned'),
-                                                        ('open', 'Open'),
-                                                        ('in_progress', 'In Progress'),
-                                                        ('completed', 'Completed'),
-                                                        ('cancelled', 'Cancelled')])
+    max_participants = models.PositiveIntegerField()
+    category = models.CharField(
+        max_length=50,
+        choices=[
+            ("community_support", "Community Support"),
+            ("charity", "Charity"),
+            ("environment", "Environment"),
+            ("education", "Education"),
+            ("healthcare", "Healthcare"),
+        ],
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=[
+            ("planned", "Planned"),
+            ("open", "Open"),
+            ("in_progress", "In Progress"),
+            ("completed", "Completed"),
+            ("cancelled", "Cancelled"),
+        ],
+    )
     start_at = models.DateField()
     end_at = models.DateField()
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["campaign", "-created_at"]),
+        ]
 
     def __str__(self):
-        return self.name
+        return self.title
+
 
 class Participant(models.Model):
-    activity_id = models.ForeignKey(Activity, on_delete=models.CASCADE)
-    user_id = models.UUIDField(default=uuid7)
-    status = models.CharField(max_length=20, choices=[('pending', 'Pending'),
-                                                        ('approved', 'Approved'),
-                                                        ('rejected', 'Rejected'),
-                                                        ('cancelled', 'Cancelled')])
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    activity = models.ForeignKey(
+        Activity, on_delete=models.CASCADE, related_name="participants"
+    )
+    user_id = models.UUIDField(db_index=True)
+    user_name = models.CharField(max_length=255, null=True, blank=True)
+    user_email = models.EmailField(max_length=255, null=True, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=[
+            ("pending", "Pending"),
+            ("approved", "Approved"),
+            ("rejected", "Rejected"),
+            ("cancelled", "Cancelled"),
+        ],
+    )
     description = models.TextField()
     joined_at = models.DateTimeField(auto_now_add=True)
     left_at = models.DateTimeField(null=True, blank=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["user_id"]),
+            models.Index(fields=["activity", "user_id"]),
+            models.Index(fields=["user_id", "status"]),
+        ]
+        # Prevent duplicate participation
+        unique_together = [("activity", "user_id")]
+
     def __str__(self):
-        return self.name
+        return self.description

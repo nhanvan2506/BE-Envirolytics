@@ -22,7 +22,7 @@ class User(AbstractBaseUser):
     class Role(models.TextChoices):
             CIVILIAN = 'Civilian', 'Civilian' 
             LOCAL_GOV = 'LocalGovernment', 'Local Government'
-            ADMIN = 'ADMIN', 'ADMIN'
+            ADMIN = 'Admin', 'Admin'
             
     class Status(models.TextChoices):
         ACTIVE = 'Active', 'Active'
