@@ -175,23 +175,6 @@ def logout(request):
 #     }, status=status.HTTP_200_OK)
 
 
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def logout(request):
-    """
-    Logout endpoint that clears JWT cookies.
-    """
-    response = Response(
-        {"detail": "Successfully logged out"}, status=status.HTTP_200_OK
-    )
-
-    # Clear cookies
-    response.delete_cookie("access_token", samesite="Lax")
-    response.delete_cookie("refresh_token", samesite="Lax")
-
-    return response
-
-
 class UserListCreateView(generics.ListCreateAPIView):
     queryset = User.objects.all()
     serializer_class = UserSerializer
