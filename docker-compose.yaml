@@ -17,7 +17,11 @@ services:
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-auth_user} -d ${DB_NAME:-auth_db}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${AUTH_DB_USER:-auth_user} -d ${AUTH_DB_NAME:-auth_db}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -38,7 +42,11 @@ services:
     ports:
       - "5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-campaign_user} -d ${DB_NAME:-campaign_db}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${CAMPAIGN_DB_USER:-campaign_user} -d ${CAMPAIGN_DB_NAME:-campaign_db}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -59,6 +67,12 @@ services:
       DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
       DB_HOST: auth-db
       DB_PORT: 5432
+      # --- MINIO ---
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: iam
     # ports:
     #   - "8000:8000"
     volumes:
@@ -89,6 +103,12 @@ services:
       DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
       DB_HOST: campaign-db
       DB_PORT: 5432
+      # --- MINIO ---
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: campaign
     # ports:
     #   - "8001:8001"
     volumes:
@@ -102,6 +122,50 @@ services:
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8001"
+
+  # --- MINIO STORAGE (Object Storage) ---
+  minio:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
+    container_name: minio-storage
+    restart: unless-stopped
+    # Khởi động server và mở giao diện quản lý (Console)
+    command: server /data --console-address ":9001"
+    environment:
+      # Thiết lập tài khoản root (tương tự như AWS Access Key / Secret Key)
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+    volumes:
+      - minio_data:/data # Mount volume để không mất dữ liệu khi restart container
+    networks:
+      - app-network
+    ports:
+      - "9000:9000" # Port API (Backend Django kết nối vào đây)
+      - "9001:9001" # Port Console (Bạn truy cập web admin qua browser)
+
+  createbuckets:
+    image: minio/mc
+    depends_on:
+      - minio
+    networks:
+      - app-network
+    entrypoint: >
+      /bin/sh -c "
+      echo 'Waiting for MinIO...';
+      until /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadminpassword}; do
+        echo 'MinIO not ready yet, retrying...';
+        sleep 2;
+      done;
+
+      /usr/bin/mc mb --ignore-existing myminio/iam;
+      /usr/bin/mc mb --ignore-existing myminio/campaign;
+      /usr/bin/mc mb --ignore-existing myminio/feedback;
+
+
+      /usr/bin/mc anonymous set download myminio/iam;
+      /usr/bin/mc anonymous set download myminio/campaign;
+
+      echo 'Done.'; exit 0;"
+    restart: "no"
 
   # --- NGINX GATEWAY ---
   nginx:
@@ -118,7 +182,6 @@ services:
     networks:
       - app-network
 
-
 # --- NETWORKS ---
 networks:
   app-network:
@@ -128,3 +191,4 @@ networks:
 volumes:
   auth_db_data:
   campaign_db_data:
+  minio_data:

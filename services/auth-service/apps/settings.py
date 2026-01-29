@@ -47,11 +47,13 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework_simplejwt",
     "rest_framework_simplejwt.token_blacklist",
+    "drf_spectacular",
 ]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("api.authentication.CookieJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 
@@ -74,6 +76,55 @@ SIMPLE_JWT = {
     "JTI_CLAIM": "jti",
 }
 
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Envirolytics API",
+    "DESCRIPTION": "API for Envirolytics application",
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SECURITY": [
+        {
+            "cookieAuth": [],
+        },
+    ],
+    "SECURITY_REQUIREMENTS": [
+        {
+            "cookieAuth": [],
+        },
+    ],
+    "SECURITY_DEFINITIONS": {
+        "cookieAuth": {
+            "type": "apiKey",
+            "in": "cookie",
+            "name": "access_token",
+        },
+    },
+}
+
+
+# ============================================================================
+# MinIO S3 Configuration
+# ============================================================================
+MINIO_ENDPOINT_INTERNAL = env(
+    "MINIO_ENDPOINT_INTERNAL", 
+    default="http://minio:9000"
+)
+MINIO_ENDPOINT_EXTERNAL = env(
+    "MINIO_ENDPOINT_EXTERNAL", 
+    default="http://localhost:9000"
+)
+MINIO_ROOT_USER = env(
+    "MINIO_ROOT_USER", 
+    default="minioadmin"
+)
+MINIO_ROOT_PASSWORD = env(
+    "MINIO_ROOT_PASSWORD", 
+    default="minioadminpassword"
+)
+MINIO_BUCKET_IAM = env(
+    "MINIO_BUCKET_IAM", 
+    default="iam"
+)
 
 AUTH_USER_MODEL = "api.User"
 

@@ -1,94 +1,178 @@
-from datetime import timedelta
+import os
 
 from django.conf import settings
-from django.shortcuts import render
+from drf_spectacular.utils import OpenApiExample, extend_schema, extend_schema_view
 from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .models import User
 from .permissions import IsAdmin, IsOwnerOrAdmin
-from .serializers import CustomTokenObtainPairSerializer, UserSerializer
+from .serializers import (
+    CustomTokenObtainPairSerializer,
+    UserCreateSerializer,
+    UserReadSerializer,
+    UserUpdateAvatarSerializer,
+    UserUpdateSerializer,
+)
+from django.conf import settings
+
+# ============================================================================
+# MinIO Configuration
+# ============================================================================
+MINIO_ENDPOINT_EXTERNAL = settings.MINIO_ENDPOINT_EXTERNAL
+MINIO_BUCKET_IAM = settings.MINIO_BUCKET_IAM
+
+# ==========================================
+# 1. HELPER: Centralized Cookie Logic
+# ==========================================
+def set_auth_cookies(
+    response: Response,
+    access_token: str = None,
+    refresh_token: str = None,
+    user_id: str = None,
+    first_name: str = None,
+    avatar_url: str = None,
+    full_name: str = None,
+) -> None:
+
+    """
+    Utility to set auth cookies with consistent security settings across login and refresh views.
+    
+    Sets the following cookies:
+    - access_token: HTTP-only, for API authentication
+    - refresh_token: HTTP-only, for token refresh
+    - user_id: Readable by JS, for client-side user identification
+    - first_name: Readable by JS, for display purposes
+    - avatar_url: Readable by JS, for avatar display (or None)
+    - full_name: Readable by JS, for display purposes
+    """
+    cookie_settings = {
+        "secure": not settings.DEBUG,  # True in production
+        "samesite": "Lax",
+        "path": "/",
+    }
+
+    # 1. Access Token (HTTP Only, Short lived)
+    if access_token:
+        response.set_cookie(
+            key="access_token",
+            value=access_token,
+            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+            httponly=True,
+            **cookie_settings,
+        )
+
+    # 2. Refresh Token (HTTP Only, Long lived)
+    if refresh_token:
+        response.set_cookie(
+            key="refresh_token",
+            value=refresh_token,
+            max_age=settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds(),
+            httponly=True,
+            **cookie_settings,
+        )
+
+    # 3. User ID (Readable by JS)
+    if user_id:
+        response.set_cookie(
+            key="user_id",
+            value=str(user_id),
+            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+            httponly=False,
+            **cookie_settings,
+        )
+
+    # 4. First Name (Readable by JS)
+    if first_name:
+        response.set_cookie(
+            key="first_name",
+            value=first_name,
+            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+            httponly=False,
+            **cookie_settings,
+        )
+
+    # 5. Avatar URL (Readable by JS, or None)
+    response.set_cookie(
+            key="avatar_url",
+            value=avatar_url or "",  # Empty string if None
+            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+            httponly=False,
+            **cookie_settings,
+        )
+    
+    # 6. Full Name (Readable by JS)
+    if full_name:
+        response.set_cookie(
+            key="full_name",
+            value=full_name,
+            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+            httponly=False,
+            **cookie_settings,
+        )
 
 
+
+# ==========================================
+# 2. AUTHENTICATION VIEWS
+# ==========================================
+@extend_schema(auth=[])
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
     permission_classes = [AllowAny]
 
     def post(self, request, *args, **kwargs):
         """
-        Override post method to set JWT tokens as HTTP-only cookies.
+        Login: Validate credentials, return 200, and set HTTP-only cookies.
         """
         response = super().post(request, *args, **kwargs)
 
         if response.status_code == 200:
+            # Extract data
             access_token = response.data.get("access")
             refresh_token = response.data.get("refresh")
-            user_id = response.data.get("id")  # Extract from response.data
-            first_name = response.data.get("first_name")  # Extract from response.data
+            user_id = response.data.get("id")
+            first_name = response.data.get("first_name")
+            avatar_url = response.data.get("avatar_url")
+            full_name = response.data.get("full_name")
 
-            # Set access token cookie (HTTP-only, short-lived)
-            response.set_cookie(
-                key="access_token",
-                value=access_token,
-                max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
-                httponly=True,
-                secure=not settings.DEBUG,
-                samesite="Lax",
+            # Use helper to set cookies
+            set_auth_cookies(
+                response,
+                access_token=access_token,
+                refresh_token=refresh_token,
+                user_id=user_id,
+                first_name=first_name,
+                avatar_url=avatar_url,
+                full_name=full_name,
             )
 
-            # Set refresh token cookie (HTTP-only, long-lived)
-            response.set_cookie(
-                key="refresh_token",
-                value=refresh_token,
-                max_age=settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds(),
-                httponly=True,
-                secure=not settings.DEBUG,
-                samesite="Lax",
-            )
-
-            # Set user ID cookie (NOT HTTP-only, so FE can read it)
-            if user_id:
-                response.set_cookie(
-                    key="user_id",
-                    value=str(user_id),
-                    max_age=settings.SIMPLE_JWT[
-                        "ACCESS_TOKEN_LIFETIME"
-                    ].total_seconds(),
-                    httponly=False,
-                    secure=not settings.DEBUG,
-                    samesite="Lax",
-                )
-
-            # Set first name cookie (NOT HTTP-only, so FE can read it)
-            if first_name:
-                response.set_cookie(
-                    key="first_name",
-                    value=first_name,
-                    max_age=settings.SIMPLE_JWT[
-                        "ACCESS_TOKEN_LIFETIME"
-                    ].total_seconds(),
-                    httponly=False,
-                    secure=not settings.DEBUG,
-                    samesite="Lax",
-                )
+            # Security: Remove sensitive tokens from the JSON body
+            del response.data["access"]
+            del response.data["refresh"]
 
         return response
 
 
+
+
+@extend_schema(auth=[])
 class CookieTokenRefreshView(APIView):
     permission_classes = [AllowAny]
-    authentication_classes = []  # optional: avoid auth on refresh
+    authentication_classes = []
 
     def post(self, request: Request, *args, **kwargs) -> Response:
+        """
+        Refresh: Read 'refresh_token' from cookie, generate new access token, rotate refresh if configured.
+        """
         refresh_token = request.COOKIES.get("refresh_token")
+
         if not refresh_token:
             return Response(
                 {"detail": "Refresh token missing"},
@@ -98,45 +182,23 @@ class CookieTokenRefreshView(APIView):
         serializer = TokenRefreshSerializer(data={"refresh": refresh_token})
 
         if not serializer.is_valid():
-            # optional: clear cookies to stop infinite refresh loops
+            # If refresh is invalid, clear cookies to force re-login
             resp = Response(
-                {
-                    "detail": "Refresh token invalid or expired",
-                    "errors": serializer.errors,
-                },
+                {"detail": "Refresh token invalid or expired"},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
-            resp.delete_cookie("access_token", samesite="Lax")
-            resp.delete_cookie("refresh_token", samesite="Lax")
+            resp.delete_cookie("access_token", path="/", samesite="Lax")
+            resp.delete_cookie("refresh_token", path="/", samesite="Lax")
             return resp
 
+        # Valid Refresh
         access_token = serializer.validated_data["access"]
-        new_refresh = serializer.validated_data.get(
-            "refresh"
-        )  # exists when ROTATE_REFRESH_TOKENS=True
+        new_refresh = serializer.validated_data.get("refresh")  # Handles Rotation
 
-        resp = Response({"detail": "ok"}, status=status.HTTP_200_OK)
+        resp = Response({"detail": "Token refreshed"}, status=status.HTTP_200_OK)
 
-        resp.set_cookie(
-            key="access_token",
-            value=access_token,
-            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
-            httponly=True,
-            secure=not settings.DEBUG,
-            samesite="Lax",
-            path="/",
-        )
-
-        if new_refresh:
-            resp.set_cookie(
-                key="refresh_token",
-                value=new_refresh,
-                max_age=settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds(),
-                httponly=True,
-                secure=not settings.DEBUG,
-                samesite="Lax",
-                path="/",
-            )
+        # Use helper to set cookies (Only Access and optionally Refresh)
+        set_auth_cookies(resp, access_token=access_token, refresh_token=new_refresh)
 
         return resp
 
@@ -145,39 +207,63 @@ class CookieTokenRefreshView(APIView):
 @permission_classes([AllowAny])
 def logout(request):
     """
-    Logout endpoint that clears JWT cookies.
+    Logout: Clear all auth cookies.
     """
     response = Response(
         {"detail": "Successfully logged out"}, status=status.HTTP_200_OK
     )
 
-    # Clear cookies
-    response.delete_cookie("access_token", samesite="Lax")
-    response.delete_cookie("refresh_token", samesite="Lax")
-    response.delete_cookie("user_id", samesite="Lax")
-    response.delete_cookie("first_name", samesite="Lax")
+    # Must match the path/samesite used in creation to delete successfully
+    cookies_to_delete = ["access_token", "refresh_token", "user_id", "first_name"]
+    for cookie in cookies_to_delete:
+        response.delete_cookie(cookie, path="/", samesite="Lax")
 
     return response
 
 
-# @api_view(['GET'])
-# @permission_classes([IsAuthenticated])
-# def verify_token(request):
-#     """
-#     Endpoint for Nginx to verify JWT tokens.
-#     Returns 200 if valid, 401 if invalid.
-#     """
-#     return Response({
-#         'user_id': str(request.user.id),
-#         'username': request.user.username,
-#         'role': request.user.role,
-#         'status': request.user.status,
-#     }, status=status.HTTP_200_OK)
+# ==========================================
+# 3. USER MANAGEMENT VIEWS
+# ==========================================
 
 
+@extend_schema_view(
+    post=extend_schema(
+        summary="Register a new user",
+        description="Create a new user account. No authentication required.",
+        auth=[],  # Explicitly clear auth requirements for docs
+        request=UserCreateSerializer,
+        responses={201: UserReadSerializer},
+        examples=[
+            OpenApiExample(
+                name="Register Example",
+                value={
+                    "username": "johndoe",
+                    "password": "securepassword123",
+                    "email": "john@example.com",
+                    "first_name": "John",
+                    "last_name": "Doe",
+                    "phone": "0123456789",
+                    "region_id": 1,
+                },
+            ),
+        ],
+    ),
+    get=extend_schema(
+        summary="List users (Admin)",
+        description="List all users. Only accessible to admins.",
+        # IMPORTANT: Remove 'request=UserReadSerializer'.
+        # GET requests do not have a body.
+        request=None,
+        responses={200: UserReadSerializer(many=True)},
+    ),
+)
 class UserListCreateView(generics.ListCreateAPIView):
     queryset = User.objects.all()
-    serializer_class = UserSerializer
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return UserCreateSerializer
+        return UserReadSerializer
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -185,35 +271,243 @@ class UserListCreateView(generics.ListCreateAPIView):
         return [IsAdmin()]
 
 
+@extend_schema(
+    summary="Retrieve, update, or delete a user (Owner or Admin)",
+    description="Retrieve, update, or delete a user. Only accessible to the user themselves or admins.",
+    request=None,
+    responses={200: UserReadSerializer, 204: None},
+)
 class UserRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET/PUT/PATCH: Owner or Admin.
+    DELETE: Admin only.
+    """
+
     queryset = User.objects.all()
-    serializer_class = UserSerializer
     lookup_field = "id"
-    permission_classes = [IsAuthenticated, IsOwnerOrAdmin]
+
+    def get_serializer_class(self):
+        if self.request.method in ["PUT", "PATCH"]:
+            return UserUpdateSerializer
+        return UserReadSerializer
+
+    def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [IsAdmin()]
+        # Note: IsOwnerOrAdmin usually requires IsAuthenticated implicitly,
+        # but better to be explicit.
+        return [IsAuthenticated, IsOwnerOrAdmin]
+
+
+@extend_schema(
+    summary="Update user profile",
+    description="Endpoint for users to manage their own profile without providing ID.",
+    # tags=["Users"],
+    request=UserUpdateSerializer,
+    responses={200: UserReadSerializer},
+)
+class UserProfileUpdateView(generics.RetrieveUpdateAPIView):
+    """
+    Endpoint for users to manage their own profile without providing ID.
+    """
+
+    permission_classes = [IsAuthenticated]  # IsOwner logic handled by get_object
+
+    def get_serializer_class(self):
+        if self.request.method in ["PUT", "PATCH"]:
+            return UserUpdateSerializer
+        return UserReadSerializer
+
+    def get_object(self):
+        return self.request.user
+
+
+def _generate_avatar_url(user):
+    """
+    Generate avatar URL based on user ID.
+
+    Args:
+        user (User): User instance
+
+    Returns:
+        str: Full avatar URL if user has avatar, None otherwise
+             Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+    """
+    if user.avatar_key:
+        return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user.id}_avatar"
+    return None
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def get_user_profile(request):
+    """
+    Get current authenticated user's profile.
+
+    Returns the authenticated user's full profile including ID-based avatar URL.
+    """
+    serializer = UserReadSerializer(request.user)
+    return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_user_name(request, user_id):
     """
-    GET endpoint to retrieve a user's name by their ID.
-    Only authenticated users can access this endpoint.
+    Lightweight endpoint to get specific user details by ID.
 
-    Returns:
-        - first_name: User's first name
-        - last_name: User's last name
-        - username: User's username
+    Returns user information including ID-based avatar URL.
+    The avatar URL is generated from the user's ID regardless of filename:
+    Format: http://localhost:9000/iam/user_{user_id}_avatar
+
+    Note: Standard UserRetrieveUpdateDestroyView also covers this,
+    but this function allows specific json formatting.
     """
     try:
         user = User.objects.get(id=user_id)
+        # Using a dictionary is fine for simple data,
+        # but beware of exposing emails to random auth users.
         return Response(
             {
                 "id": str(user.id),
                 "first_name": user.first_name,
                 "last_name": user.last_name,
                 "email": user.email,
+                "avatar_url": _generate_avatar_url(user),  # ID-based avatar URL
+                # "username": user.username, # Uncomment if needed as per docstring
             },
             status=status.HTTP_200_OK,
         )
     except User.DoesNotExist:
         return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+
+# ==========================================
+# 4. AVATAR UPLOAD VIEW
+# ==========================================
+class UserAvatarUploadView(generics.UpdateAPIView):
+    """
+    Upload or update user avatar to MinIO S3 storage.
+
+    Handles avatar uploads for a specific user (by ID) or the current authenticated user.
+    Automatically deletes old avatar before uploading new one.
+    Returns full user profile including the new avatar URL.
+
+    Endpoints:
+        POST /users/<uuid:id>/avatar/    - Update avatar for specific user (owner or admin)
+        POST /users/me/avatar/           - Update avatar for current user (authenticated)
+
+    Permission:
+        - For /users/<uuid:id>/avatar/: IsAuthenticated + IsOwnerOrAdmin
+        - For /users/me/avatar/: IsAuthenticated
+
+    Request:
+        multipart/form-data with 'avatar' field containing image file
+        {
+            "avatar": <image_file> (JPEG, PNG, GIF, WebP, BMP, TIFF)
+        }
+
+    Response (200 OK):
+        Full user profile with new avatar_url:
+        {
+            "id": "...",
+            "username": "...",
+            "email": "...",
+            "first_name": "...",
+            "last_name": "...",
+            "phone": "...",
+            "region_id": 1,
+            "avatar_url": "http://localhost:9000/iam/user_<uuid>_avatar",
+            "created_at": "...",
+            "updated_at": "..."
+        }
+
+    Errors:
+        400 Bad Request: Invalid image or validation failure
+        401 Unauthorized: Not authenticated
+        403 Forbidden: User is not the owner or admin (for /users/<uuid:id>/avatar/)
+        404 Not Found: User does not exist
+
+    Implementation:
+        - Uses UserUpdateAvatarSerializer to handle upload and MinIO storage
+        - Serializer automatically deletes old avatar if it exists
+        - Avatar stored with ID-based key: user_{user_id}_avatar
+        - MinIO credentials loaded from environment variables
+        - Returns UserReadSerializer with updated avatar_url
+    """
+
+    queryset = User.objects.all()
+    serializer_class = UserUpdateAvatarSerializer
+    lookup_field = "id"
+    permission_classes = [IsAuthenticated, IsOwnerOrAdmin]
+
+    def get_serializer_class(self):
+        """Return appropriate serializer based on HTTP method."""
+        if self.request.method in ["PUT", "PATCH"]:
+            return UserUpdateAvatarSerializer
+        return UserReadSerializer
+
+    def get_object(self):
+        """
+        Retrieve the user object based on URL pattern or current user.
+
+        For /users/<uuid:id>/avatar/: Lookup by UUID
+        For /users/me/avatar/: Return current authenticated user
+
+        Returns:
+            User: The user instance to update avatar for
+        """
+        # Check if URL contains 'id' parameter (e.g., /users/<uuid:id>/avatar/)
+        if self.kwargs.get("id"):
+            obj = super().get_object()
+        else:
+            # For /users/me/avatar/, use current authenticated user
+            obj = self.request.user
+
+        # Check permissions
+        self.check_object_permissions(self.request, obj)
+        return obj
+
+    def put(self, request, *args, **kwargs):
+        """
+        Handle PUT request for avatar upload.
+
+        Replaces existing avatar with new one.
+        Returns full updated user profile.
+        """
+        return self.partial_update(request, *args, **kwargs)
+
+    def patch(self, request, *args, **kwargs):
+        """
+        Handle PATCH request for avatar upload.
+
+        Uploads new avatar (same behavior as PUT for single-field updates).
+        Returns full updated user profile.
+        """
+        return self.partial_update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        """
+        Update user avatar.
+
+        Uses UserUpdateAvatarSerializer to handle:
+        1. Avatar file validation
+        2. Old avatar deletion from MinIO
+        3. New avatar upload to MinIO
+        4. Store avatar_key in user model
+
+        Returns full user profile via UserReadSerializer.
+        """
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+
+        # Return full user profile with updated avatar URL
+        read_serializer = UserReadSerializer(instance)
+        return Response(read_serializer.data)
+
+    def perform_update(self, serializer):
+        """Save the updated user with new avatar."""
+        serializer.save()
