@@ -68,6 +68,61 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Campaign Service API",
+    "DESCRIPTION": "Campaign Service API for managing campaigns and campaign-related operations",
+    "VERSION": "1.0.0",
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
+    "SERVE_AUTHENTICATION": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication"
+    ],
+    "SCHEMA_PATH_PREFIX": "/api/",
+    "SERVERS": [
+        {
+            "url": env("SPECTACULAR_SERVER_URL", default="http://localhost:8001"),
+            "description": "Development Server",
+        },
+    ],
+    "CONTACT": {
+        "name": "API Support",
+        "email": "support@envirolytics.com",
+    },
+    "LICENSE": {
+        "name": "MIT",
+    },
+    "AUTHENTICATION_FLOWS": {
+        "bearer": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+        },
+    },
+    "COMPONENTS": {
+        "securitySchemes": {
+            "Bearer": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+                "description": "JWT Bearer token",
+            },
+        },
+    },
+    "SECURITY": [
+        {"Bearer": []},
+    ],
+    "PRESETS": [
+        "rest_framework.authentication.TokenAuthentication",
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ],
+    "TAGS_PATH": None,
+    "SCHEMA_INDENT_ENUM": True,
+    "ENUM_ADD_UNDERSCORES": True,
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enum_fields",
+    ],
+    "REMOVE_REGEX_PATTERN": r"^/api/(?:schema|redoc|swagger)",
+}
+
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(
@@ -161,6 +216,17 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = "static/"
+
+# ============================================================================
+# MinIO S3 Configuration
+# ============================================================================
+MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9000")
+MINIO_ENDPOINT_EXTERNAL = env(
+    "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
+)
+MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
+MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
+MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="campaign")
 
 # Logging configuration
 LOGGING = {

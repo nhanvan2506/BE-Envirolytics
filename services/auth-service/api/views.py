@@ -20,13 +20,13 @@ from .serializers import (
     UserUpdateAvatarSerializer,
     UserUpdateSerializer,
 )
-from django.conf import settings
 
 # ============================================================================
 # MinIO Configuration
 # ============================================================================
 MINIO_ENDPOINT_EXTERNAL = settings.MINIO_ENDPOINT_EXTERNAL
 MINIO_BUCKET_IAM = settings.MINIO_BUCKET_IAM
+
 
 # ==========================================
 # 1. HELPER: Centralized Cookie Logic
@@ -40,10 +40,9 @@ def set_auth_cookies(
     avatar_url: str = None,
     full_name: str = None,
 ) -> None:
-
     """
     Utility to set auth cookies with consistent security settings across login and refresh views.
-    
+
     Sets the following cookies:
     - access_token: HTTP-only, for API authentication
     - refresh_token: HTTP-only, for token refresh
@@ -100,13 +99,13 @@ def set_auth_cookies(
 
     # 5. Avatar URL (Readable by JS, or None)
     response.set_cookie(
-            key="avatar_url",
-            value=avatar_url or "",  # Empty string if None
-            max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
-            httponly=False,
-            **cookie_settings,
-        )
-    
+        key="avatar_url",
+        value=avatar_url or "",  # Empty string if None
+        max_age=settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds(),
+        httponly=False,
+        **cookie_settings,
+    )
+
     # 6. Full Name (Readable by JS)
     if full_name:
         response.set_cookie(
@@ -116,7 +115,6 @@ def set_auth_cookies(
             httponly=False,
             **cookie_settings,
         )
-
 
 
 # ==========================================
@@ -158,8 +156,6 @@ class CustomTokenObtainPairView(TokenObtainPairView):
             del response.data["refresh"]
 
         return response
-
-
 
 
 @extend_schema(auth=[])
@@ -324,17 +320,17 @@ class UserProfileUpdateView(generics.RetrieveUpdateAPIView):
 
 def _generate_avatar_url(user):
     """
-    Generate avatar URL based on user ID.
+    Generate avatar URL based on user's avatar_key.
 
     Args:
         user (User): User instance
 
     Returns:
         str: Full avatar URL if user has avatar, None otherwise
-             Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+             Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{avatar_key}
     """
     if user.avatar_key:
-        return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user.id}_avatar"
+        return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user.avatar_key}"
     return None
 
 

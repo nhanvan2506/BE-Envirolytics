@@ -178,7 +178,7 @@ class User(AbstractBaseUser):
 
     # User Profile Fields
     region_id = models.IntegerField(validators=[MinValueValidator(1)])
-    avatar_key = models.CharField(max_length=255, blank=True, null=True)
+    avatar_key = models.CharField(max_length=1024, blank=True, null=True, help_text="Avatar Minio S3 key for the user")
 
     # Role and Status Fields
     role = models.CharField(

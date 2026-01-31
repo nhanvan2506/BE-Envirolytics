@@ -6,3 +6,4 @@ uuid6
 djangorestframework-simplejwt
 django-filter
 drf-spectacular
+boto3
