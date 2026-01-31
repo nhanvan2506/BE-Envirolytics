@@ -1,10 +1,25 @@
+import logging
+
+from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from rest_framework import serializers
 
-from .models import Activity, Campaign, Participant
+from .models import Activity, Attachment, Campaign, Participant
+from .utils import (
+    calculate_file_hash,
+    delete_file_from_s3,
+    generate_file_key,
+    generate_file_url,
+    get_user_display_name,
+    upload_file_to_s3,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class CampaignSerializer(serializers.ModelSerializer):
     activities_count = serializers.SerializerMethodField()
+    attachments_count = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()  # Add as SerializerMethodField
 
     class Meta:
@@ -21,17 +36,28 @@ class CampaignSerializer(serializers.ModelSerializer):
             "status",
             "categories",
             "activities_count",
+            "attachments_count",
         ]
         read_only_fields = [
             "id",
             "creator_gov_id",
             "status",
             "activities_count",
+            "attachments_count",
             "created_by",
         ]
 
     def get_activities_count(self, obj):
         return obj.activities.count()
+
+    def get_attachments_count(self, obj):
+        """Return count of non-deleted attachments for this campaign."""
+        content_type = ContentType.objects.get_for_model(Campaign)
+        return Attachment.objects.filter(
+            owner_type=content_type,
+            owner_id=obj.id,
+            is_deleted=False,
+        ).count()
 
     def get_created_by(self, obj):
         """Return creator info as a nested object"""
@@ -41,16 +67,7 @@ class CampaignSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if request and hasattr(request, "user") and request.user:
             validated_data["creator_gov_id"] = request.user.id
-            first_name = getattr(request.user, "first_name", "").strip()
-            last_name = getattr(request.user, "last_name", "").strip()
-            full_name = f"{first_name} {last_name}".strip()
-            creator_name = (
-                full_name
-                or getattr(request.user, "username", "")
-                or getattr(request.user, "email", "")
-                or "Unknown User"
-            )
-            validated_data["creator_name"] = creator_name
+            validated_data["creator_name"] = get_user_display_name(request.user)
 
         validated_data["status"] = "draft"
         return Campaign.objects.create(**validated_data)
@@ -68,6 +85,7 @@ class CampaignListSerializer(CampaignSerializer):
 
 class ActivitySerializer(serializers.ModelSerializer):
     participants_count = serializers.SerializerMethodField()
+    attachments_count = serializers.SerializerMethodField()
     creator_name = serializers.SerializerMethodField()
     current_participants = serializers.SerializerMethodField()
 
@@ -86,6 +104,7 @@ class ActivitySerializer(serializers.ModelSerializer):
             # 'region_id',
             "creator_name",
             "participants_count",
+            "attachments_count",
             "current_participants",
             "created_at",
             "updated_at",
@@ -97,6 +116,7 @@ class ActivitySerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "participants_count",
+            "attachments_count",
             "creator_name",
             "current_participants",
         ]
@@ -104,6 +124,15 @@ class ActivitySerializer(serializers.ModelSerializer):
     def get_participants_count(self, obj):
         # Use annotated count if available (from queryset), otherwise count
         return getattr(obj, "participants_count", obj.participants.count())
+
+    def get_attachments_count(self, obj):
+        """Return count of non-deleted attachments for this activity."""
+        content_type = ContentType.objects.get_for_model(Activity)
+        return Attachment.objects.filter(
+            owner_type=content_type,
+            owner_id=obj.id,
+            is_deleted=False,
+        ).count()
 
     def get_current_participants(self, obj):
         # Alias for participants_count to match FE expectations
@@ -157,3 +186,144 @@ class ParticipantSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             "description": {"required": False, "allow_blank": True, "default": ""},
         }
+
+
+# ============================================================================
+# Attachment Serializers
+# ============================================================================
+class AttachmentReadSerializer(serializers.ModelSerializer):
+    """
+    Read-only serializer for Attachment model.
+    Returns attachment metadata with generated file URL.
+    """
+
+    file_url = serializers.SerializerMethodField()
+    owner_type_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Attachment
+        fields = [
+            "id",
+            "owner_type_name",
+            "owner_id",
+            "file_key",
+            "file_url",
+            "file_name",
+            "file_size",
+            "mime_type",
+            "file_hash",
+            "uploader_id",
+            "uploader_name_snapshot",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_file_url(self, obj):
+        """Generate full S3 URL for the attachment."""
+        return generate_file_url(obj.file_key, obj.is_deleted)
+
+    def get_owner_type_name(self, obj):
+        """Return the model name of the owner."""
+        return obj.owner_type.model if obj.owner_type else None
+
+
+class AttachmentUploadSerializer(serializers.Serializer):
+    """
+    Serializer for uploading attachments to MinIO S3.
+    Handles file upload, metadata extraction, and database record creation.
+    """
+
+    file = serializers.FileField(write_only=True)
+    owner_type = serializers.ChoiceField(
+        choices=["campaign", "activity", "participant"],
+        write_only=True,
+    )
+    owner_id = serializers.UUIDField(write_only=True)
+
+    def validate(self, attrs):
+        """Validate owner exists."""
+        owner_type_str = attrs.get("owner_type")
+        owner_id = attrs.get("owner_id")
+
+        model_map = {
+            "campaign": Campaign,
+            "activity": Activity,
+            "participant": Participant,
+        }
+
+        model_class = model_map.get(owner_type_str)
+        if not model_class:
+            raise serializers.ValidationError({"owner_type": "Invalid owner type."})
+
+        if not model_class.objects.filter(id=owner_id).exists():
+            raise serializers.ValidationError(
+                {"owner_id": f"{owner_type_str.capitalize()} not found."}
+            )
+
+        attrs["model_class"] = model_class
+        return attrs
+
+    def create(self, validated_data):
+        """Upload file to MinIO and create Attachment record."""
+        file = validated_data["file"]
+        owner_type_str = validated_data["owner_type"]
+        owner_id = validated_data["owner_id"]
+        model_class = validated_data["model_class"]
+
+        request = self.context.get("request")
+        user = request.user if request else None
+
+        # Get uploader info
+        uploader_id = getattr(user, "id", None)
+        uploader_name = get_user_display_name(user)
+
+        # Calculate file hash
+        file_hash = calculate_file_hash(file)
+
+        # Generate unique file key
+        file_key = generate_file_key(owner_type_str, owner_id, file.name)
+
+        # Get ContentType for the owner model (do this before upload to fail fast)
+        content_type = ContentType.objects.get_for_model(model_class)
+
+        # Step 1: Upload to MinIO
+        try:
+            upload_file_to_s3(file, file_key, file.content_type)
+        except Exception as e:
+            logger.error(f"Failed to upload file to MinIO: {e}")
+            raise serializers.ValidationError({"file": f"Upload failed: {str(e)}"})
+
+        # Step 2: Save to DB (with rollback on failure)
+        try:
+            with transaction.atomic():
+                attachment = Attachment.objects.create(
+                    owner_type=content_type,
+                    owner_id=owner_id,
+                    file_key=file_key,
+                    file_name=file.name,
+                    file_size=file.size,
+                    mime_type=file.content_type or "application/octet-stream",
+                    file_hash=file_hash,
+                    uploader_id=uploader_id,
+                    uploader_name_snapshot=uploader_name,
+                )
+        except Exception as e:
+            # DB save failed - clean up the uploaded file from MinIO
+            logger.error(f"Failed to save attachment to DB: {e}. Cleaning up S3 file.")
+            try:
+                delete_file_from_s3(file_key)
+            except Exception as cleanup_error:
+                logger.critical(
+                    f"ORPHANED FILE WARNING: Failed to clean up S3 file {file_key} after DB error: {cleanup_error}"
+                )
+            raise e
+
+        return attachment
+
+    def to_representation(self, instance):
+        """Return read serializer representation after create."""
+        return AttachmentReadSerializer(instance, context=self.context).data

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .views import activity_views, campaign_views, participation_views
+from .views import activity_views, attachment_views, campaign_views, participation_views
 
 urlpatterns = [
     # ============================================================
@@ -85,5 +85,53 @@ urlpatterns = [
         "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/detail/",
         participation_views.ActivityParticipantDetailView.as_view(),
         name="activity-participant-detail",
+    ),
+    # ============================================================
+    # ATTACHMENT ENDPOINTS
+    # ============================================================
+    # Upload a new attachment
+    # POST /api/campaign/attachments/upload/
+    # Body: multipart/form-data with file, owner_type, owner_id
+    path(
+        "attachments/upload/",
+        attachment_views.AttachmentUploadView.as_view(),
+        name="attachment-upload",
+    ),
+    # List attachments by query params
+    # GET /api/campaign/attachments/?owner_type=campaign&owner_id=<uuid>
+    path(
+        "attachments/",
+        attachment_views.AttachmentListView.as_view(),
+        name="attachment-list",
+    ),
+    # Retrieve a single attachment
+    # GET /api/campaign/attachments/<uuid>/
+    path(
+        "attachments/<uuid:id>/",
+        attachment_views.AttachmentDetailView.as_view(),
+        name="attachment-detail",
+    ),
+    # Soft-delete an attachment
+    # DELETE or PATCH /api/campaign/attachments/<uuid>/delete/
+    path(
+        "attachments/<uuid:id>/delete/",
+        attachment_views.AttachmentDeleteView.as_view(),
+        name="attachment-delete",
+    ),
+    # List attachments for a campaign (nested URL)
+    # GET /api/campaign/<uuid>/attachments/
+    path(
+        "<uuid:owner_id>/attachments/",
+        attachment_views.AttachmentsByOwnerView.as_view(),
+        {"owner_type": "campaign"},
+        name="campaign-attachments",
+    ),
+    # List attachments for an activity (nested URL)
+    # GET /api/campaign/<uuid>/activity/<uuid>/attachments/
+    path(
+        "<uuid:pk>/activity/<uuid:owner_id>/attachments/",
+        attachment_views.AttachmentsByOwnerView.as_view(),
+        {"owner_type": "activity"},
+        name="activity-attachments",
     ),
 ]

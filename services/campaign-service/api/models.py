@@ -1,6 +1,14 @@
+from django.core.validators import (
+    MaxLengthValidator,
+    MinLengthValidator,
+    MinValueValidator,
+    RegexValidator,
+)
 from django.db import models
 from uuid6 import uuid7
-
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
+from django.utils import timezone
 
 class Campaign(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
@@ -140,3 +148,44 @@ class Participant(models.Model):
 
     def __str__(self):
         return self.description
+        
+class Attachment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    
+    owner_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    owner_id = models.UUIDField()
+    owner = GenericForeignKey('owner_type', 'owner_id')
+    
+    file_key = models.CharField(max_length=1024, help_text="File Minio S3 key for the attachment")
+    
+    
+    # Metadata 
+    file_name = models.CharField(max_length=255) 
+    file_size = models.PositiveBigIntegerField() 
+    mime_type = models.CharField(max_length=100)
+    file_hash = models.CharField(max_length=64, db_index=True, null=True, blank=True) # MD5/SHA256   
+    uploader_id = models.UUIDField(db_index=True)
+    uploader_name_snapshot = models.CharField(max_length=255, help_text="Tên user tại thời điểm upload")
+    # Soft Delete & Audit
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by_id = models.UUIDField(null=True, blank=True)
+    # Timestampss
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["owner_type", "owner_id", "is_deleted"]),
+            models.Index(fields=["owner_id", "-created_at"]),
+            models.Index(fields=["uploader_id", "-created_at"]),
+            models.Index(fields=["is_deleted", "deleted_at"]),
+        ]
+    def __str__(self):
+            return f"{self.file_name} (By: {self.uploader_name_snapshot})"
+    
+    def soft_delete(self, user_id):
+        self.is_deleted = True
+        self.deleted_at = timezone.now()
+        self.deleted_by_id = user_id
+        self.save()
