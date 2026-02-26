@@ -28,3 +28,7 @@ Thumbs.db
 static/
 staticfiles/
 media/
+
+**/*.pt
+**/*.pkl
+**/*.csv

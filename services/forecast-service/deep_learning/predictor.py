@@ -1,144 +1,187 @@
-# ml/predictor.py
-import os
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch_geometric.nn import GCNConv
 import numpy as np
-from sklearn.neighbors import kneighbors_graph
-from sklearn.preprocessing import StandardScaler
-import joblib
+import pandas as pd
 from pathlib import Path
 
-# --------------------- Hằng số ---------------------
-DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
 SEQ_LEN = 24
-NUM_PROVINCES = 63
-NUM_RAIN_CLASSES = 3
+PRED_LEN = 72
+HIDDEN_DIM = 96
+NUM_PROVINCES=63
 
-MODEL_PATH = Path(__file__).parent.parent / 'deep_learning' / 'models' / 'lstm_incremental.pth'
+FEATURES = [
+    "latitude","longitude",
+    "temperature_2m","relative_humidity_2m",
+    "dew_point_2m","surface_pressure",
+    "cloud_cover","cloud_cover_low","cloud_cover_mid","cloud_cover_high",
+    "wind_speed_10m","wind_speed_100m",
+    "wind_direction_10m","wind_direction_100m",
+    "wind_gusts_10m","weather_code"
+]
 
-# Nếu bạn có scaler/encoder riêng (từ incremental learning)
-# SCALER_X_PATH = ...  # nếu cần
-# SCALER_TEMP_PATH = ...
-# ENCODER_PATH = ...
+BASE_PATH = Path(__file__).resolve().parent
+MODEL_PATH = BASE_PATH / "models" / "gcn_st_lstm_rolling_cuoi.pt"
 
-# --------------------- Định nghĩa model class ---------------------
-# Copy nguyên class WeatherGNNLSTM từ code train của bạn
-class WeatherGNNLSTM(nn.Module):
-    def __init__(self, n_nodes=63, n_feat=18, num_rain_classes=3):
+class GCNLayer(nn.Module):
+    def __init__(self, in_dim, out_dim):
         super().__init__()
-        self.n_nodes = n_nodes
-        self.num_rain_classes = num_rain_classes
-        
-        self.node_emb = nn.Embedding(n_nodes, 16)
-        self.gcn1 = GCNConv(n_feat + 16, 64)
-        self.gcn2 = GCNConv(64, 48)
+        self.lin = nn.Linear(in_dim, out_dim)
 
-        self.lstm = nn.LSTM(48 * n_nodes, 128, num_layers=2, batch_first=True, dropout=0.3)
-        self.dropout = nn.Dropout(0.4)
-        
-        self.head_temp = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, n_nodes))
-        self.head_rain = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, n_nodes * num_rain_classes))
-    
-    def forward(self, x, edge_index):
-        B, T, N, Fdim = x.shape
-        emb = self.node_emb(torch.arange(N, device=x.device)).unsqueeze(0).unsqueeze(0).repeat(B, T, 1, 1)
-        x = torch.cat([x, emb], dim=-1)
-        out = []
-        for t in range(T):
-            h = F.relu(self.gcn1(x[:, t], edge_index))
-            h = F.relu(self.gcn2(h, edge_index))
-            out.append(h)
-        out = torch.stack(out, dim=1).reshape(B, T, -1)
-        lstm_out, _ = self.lstm(out)
-        last = self.dropout(lstm_out[:, -1])
-        temp_pred = self.head_temp(last)
-        rain_pred = self.head_rain(last)
-        rain_pred = rain_pred.view(B, N, self.num_rain_classes)
-        return temp_pred, rain_pred
+    def forward(self, x, A):
+        return self.lin(A @ x)
+
+class DecoderAttention(nn.Module):
+    def __init__(self, hidden_dim):
+        super().__init__()
+        self.W = nn.Linear(hidden_dim, hidden_dim)
+        self.v = nn.Linear(hidden_dim, 1, bias=False)
+
+    def forward(self, enc_out, dec_h):
+        dec_h = dec_h.unsqueeze(1)  # (B,1,H)
+        score = self.v(torch.tanh(self.W(enc_out) + dec_h))  # (B,T,1)
+        alpha = torch.softmax(score, dim=1)
+        context = (alpha * enc_out).sum(dim=1)  # (B,H)
+        return context
 
 
-# --------------------- Class Predictor ---------------------
+class GCN_ST_LSTM(nn.Module):
+    def __init__(self, input_dim, hidden_dim):
+        super().__init__()
+        self.gcn1 = GCNLayer(input_dim, input_dim)
+        self.gcn2 = GCNLayer(input_dim, input_dim)
+        self.encoder = nn.LSTM(input_dim, hidden_dim, batch_first=True)
+        self.decoder = nn.LSTM(hidden_dim + 1, hidden_dim, batch_first=True)
+        self.attn = DecoderAttention(hidden_dim)
+        self.temp_head = nn.Linear(hidden_dim, 1)
+        self.rain_prob = nn.Linear(hidden_dim, 1)
+        self.rain_cls  = nn.Linear(hidden_dim, 3)
+        self.temp_idx = FEATURES.index("temperature_2m")
+
+    def forward(self, x, pid, y_temp=None, teacher_forcing=0.0):
+        B, T, F = x.shape
+        node_feat = torch.zeros(NUM_PROVINCES, F, device=x.device)
+        node_feat.index_add_(0, pid, x[:, -1, :])
+        counts = torch.bincount(pid, minlength=NUM_PROVINCES).clamp(min=1)
+        node_feat = node_feat / counts.unsqueeze(1)
+        node_feat = torch.relu(self.gcn1(node_feat, A_norm))
+        node_feat = torch.relu(self.gcn2(node_feat, A_norm))
+        x = x + node_feat[pid].unsqueeze(1)
+        enc_out, (h, c) = self.encoder(x)
+        preds_temp, preds_rain_p, preds_rain_c = [], [], []
+        prev_temp = x[:, -1, self.temp_idx]
+        for t in range(PRED_LEN):
+            h_t = h[-1]  
+            context_t = self.attn(enc_out, h_t) 
+            dec_input = torch.cat(
+                [context_t, prev_temp.unsqueeze(1)],
+                dim=1
+            ).unsqueeze(1)  
+            dec_out, (h, c) = self.decoder(dec_input, (h, c))
+            dec_out = dec_out.squeeze(1)
+
+            temp_t = self.temp_head(dec_out).squeeze(-1)
+            rain_logit = self.rain_prob(dec_out)   
+            rain_c = self.rain_cls(dec_out)
+            preds_temp.append(temp_t)
+            preds_rain_p.append(rain_logit.squeeze(-1))
+            preds_rain_c.append(rain_c)
+
+            if self.training and y_temp is not None:
+                use_gt = torch.rand(1).item() < teacher_forcing
+                prev_temp = y_temp[:, t] if use_gt else temp_t
+            else:
+                prev_temp = temp_t
+        return (
+            torch.stack(preds_temp, dim=1),
+            torch.stack(preds_rain_p, dim=1),
+            torch.stack(preds_rain_c, dim=1)
+        )
+
 class WeatherPredictor:
-    _instance = None  # singleton pattern
+    _instance = None
 
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
-            cls._instance._initialize()
+            cls._instance._init()
         return cls._instance
 
-    def _initialize(self):
-        print(f"Loading model on {DEVICE} from: {MODEL_PATH}")
-        
-        if not MODEL_PATH.exists():
-            raise FileNotFoundError(f"Model file not found: {MODEL_PATH}")
-        
-        self.model = WeatherGNNLSTM().to(DEVICE)
-        state_dict = torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True)
-        self.model.load_state_dict(state_dict)
-        self.model.eval()  # Chế độ inference (tắt dropout, batchnorm update)
+    def _init(self):
+        ckpt = torch.load(
+            MODEL_PATH,
+            map_location=DEVICE,
+            weights_only=False
+        )
 
-        # Tính edge_index (graph KNN) - giống lúc train
-        self.edge_index = self._build_knn_graph()
+        self.scaler = ckpt["scaler"]
+        self.le = ckpt["label_encoder"]
+        self.A_norm = ckpt["A_norm"].to(DEVICE)
+        self.features = ckpt["features"]
 
-        # Nếu có scaler/encoder, load ở đây
-        # self.scaler_x = joblib.load(SCALER_X_PATH)
-        # self.scaler_temp = joblib.load(SCALER_TEMP_PATH)
-        # self.le = joblib.load(ENCODER_PATH)
+        global A_norm
+        global NUM_PROVINCES
 
-    def _build_knn_graph(self):
-        coords = np.zeros((NUM_PROVINCES, 2))
-        coords[:, 0] = np.linspace(8.4, 23.4, NUM_PROVINCES)  # lat
-        coords[:, 1] = np.linspace(102.1, 109.5, NUM_PROVINCES) + np.random.randn(NUM_PROVINCES) * 0.5  # lon
-        
-        dist_matrix = np.zeros((NUM_PROVINCES, NUM_PROVINCES))
-        for i in range(NUM_PROVINCES):
-            for j in range(NUM_PROVINCES):
-                dist_matrix[i, j] = self._haversine(coords[i,0], coords[i,1], coords[j,0], coords[j,1])
-        
-        k = min(8, NUM_PROVINCES - 1)
-        knn_graph = kneighbors_graph(dist_matrix, n_neighbors=k, include_self=False)
-        edge_index = torch.tensor(np.array(knn_graph.nonzero()), dtype=torch.long, device=DEVICE)
-        return edge_index
+        A_norm = self.A_norm
+        NUM_PROVINCES = len(self.le.classes_)
 
-    def _haversine(self, lat1, lon1, lat2, lon2):
-        R = 6371.0
-        lat1, lon1, lat2, lon2 = map(np.radians, [lat1, lon1, lat2, lon2])
-        dlat = lat2 - lat1
-        dlon = lon2 - lon1
-        a = np.sin(dlat/2)**2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon/2)**2
-        return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+        self.model = GCN_ST_LSTM(
+            input_dim=len(self.features),
+            hidden_dim=HIDDEN_DIM
+        ).to(DEVICE)
 
-    def predict(self, input_sequence: np.ndarray):
-        """
-        input_sequence: shape (SEQ_LEN, NUM_PROVINCES, n_features)  # ví dụ (24, 63, 18)
-        Trả về: dict {province_id: {'temp': float, 'rain_class': int, 'rain_probs': list}}
-        """
-        if input_sequence.shape != (SEQ_LEN, NUM_PROVINCES, 18):
-            raise ValueError(f"Input shape phải là ({SEQ_LEN}, {NUM_PROVINCES}, 18), nhận {input_sequence.shape}")
+        self.model.load_state_dict(ckpt["model_state"])
+        self.model.eval()
 
-        # Chuẩn bị tensor (thêm batch dim)
-        x = torch.tensor(input_sequence, dtype=torch.float32).unsqueeze(0).to(DEVICE)  # (1, 24, 63, 18)
+    @torch.no_grad()
+    def predict(self, history_df, province_name, steps=48):
 
-        with torch.no_grad():
-            temp_scaled, rain_logits = self.model(x, self.edge_index)
+        pid = self.le.transform([province_name])[0]
 
-        # Inverse transform nếu có scaler (bỏ comment nếu cần)
-        # temp = self.scaler_temp.inverse_transform(temp_scaled.cpu().numpy())
-        temp = temp_scaled.cpu().numpy().flatten()  # tạm thời dùng scaled nếu chưa có inverse
+        hist = history_df.sort_values("timestamp")[self.features].values
+        hist = self.scaler.transform(hist)
 
-        rain_probs = torch.softmax(rain_logits, dim=-1).cpu().numpy()[0]  # (63, 3)
-        rain_class = np.argmax(rain_probs, axis=1)  # (63,)
+        hist = torch.tensor(
+            hist[-SEQ_LEN:], dtype=torch.float32
+        ).unsqueeze(0).to(DEVICE)
 
-        results = {}
-        for i in range(NUM_PROVINCES):
-            results[i] = {  # hoặc dùng province name nếu có encoder
-                'temp_pred': round(float(temp[i]), 2),
-                'rain_class': int(rain_class[i]),
-                'rain_probs': [round(float(p), 3) for p in rain_probs[i]]
-            }
-        return results
+        temps, rain_probs, rain_classes = self.model(
+            hist,
+            torch.tensor([pid]).to(DEVICE),
+            teacher_forcing=0.0
+        )
 
+        temps_scaled = temps[0, :steps].cpu().numpy()
+
+        # Tạo mảng giả đủ 16 feature để inverse_transform
+        dummy = np.zeros((steps, len(self.features)))
+
+        # Gán nhiệt độ vào đúng vị trí index
+        temp_idx = self.features.index("temperature_2m")
+        dummy[:, temp_idx] = temps_scaled
+
+        # Inverse scale
+        dummy = self.scaler.inverse_transform(dummy)
+
+        # Lấy lại cột nhiệt độ
+        temps_real = dummy[:, temp_idx].tolist()
+
+        rain_probs = torch.sigmoid(
+            rain_probs[0, :steps]
+        ).cpu().tolist()
+
+        rain_classes = torch.argmax(
+            rain_classes[0, :steps],
+            dim=-1
+        ).cpu().tolist()
+
+        return {
+            "province": province_name,
+            "temperature": temps_real,
+            "rain_prob": rain_probs,
+            "rain_class": rain_classes
+        }
+
+    
 predictor = WeatherPredictor()
