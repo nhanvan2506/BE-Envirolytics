@@ -98,6 +98,9 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: totenVann_25062004
       NIFI_WEB_PROXY_HOST: localhost:8443,127.0.0.1:8443
     volumes:
+      # THÊM DÒNG NÀY ĐỂ LƯU LẠI FLOW VÀ PROCESSOR:
+      - forecast-service_nifi-conf:/opt/nifi/nifi-current/conf
+      # Các dòng cũ của bạn giữ nguyên:
       - forecast-service_nifi_state:/opt/nifi/nifi-current/state
       - forecast-service_nifi-database:/opt/nifi/nifi-current/database_repository
       - forecast-service_nifi-flowfile:/opt/nifi/nifi-current/flowfile_repository
@@ -119,6 +122,11 @@ networks:
 volumes:
   forecast_db_data:
   kafka_data:
+  # THÊM KHAI BÁO VOLUME NÀY:
+  forecast-service_nifi-conf: 
+    # LƯU Ý: Không dùng 'external: true' ở đây. 
+    # Để trống thế này giúp Docker tự động copy các file cấu hình mặc định (nifi.properties...) 
+    # từ image vào volume trong lần chạy đầu tiên.
   forecast-service_nifi_state:
     external: true
   forecast-service_nifi-database:
