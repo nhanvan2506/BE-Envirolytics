@@ -1,32 +1,39 @@
-# config/urls.py
-from django.urls import path
-from django.http import JsonResponse  # hoặc HttpResponse
-from deep_learning.api.views import ForecastAPIView  # tùy vị trí file views.py của bạn
+"""
+URL configuration for config project.
 
-def home(request):
-    # Cách 1A: Trả JSON đơn giản (dễ test API tool như Postman)
-    return JsonResponse({
-        "service": "forecast-service",
-        "status": "healthy",
-        "message": "API is running. Use POST /api/forecast/ for prediction.",
-        "endpoints": {
-            "forecast": "/api/forecast/",
-            "docs": "/api/schema/swagger-ui/"  # nếu sau này thêm drf-spectacular
-        },
-        "model_version": "lstm_incremental"
-    })
+The `urlpatterns` list routes URLs to views. For more information please see:
+    https://docs.djangoproject.com/en/5.1/topics/http/urls/
+Examples:
+Function views
+    1. Add an import:  from my_app import views
+    2. Add a URL to urlpatterns:  path('', views.home, name='home')
+Class-based views
+    1. Add an import:  from other_app.views import Home
+    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
+Including another URLconf
+    1. Import the include() function: from django.urls import include, path
+    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
+"""
 
-    # Cách 1B: Nếu muốn HTML đơn giản (test browser)
-    # return HttpResponse("""
-    #     <h1>Envirolytics - Forecast Service</h1>
-    #     <p>API sẵn sàng. Thử: <a href="/api/forecast/">/api/forecast/</a></p>
-    # """)
+from django.urls import include, path
+from drf_spectacular.views import (
+    SpectacularAPIView,
+    SpectacularRedocView,
+    SpectacularSwaggerView,
+)
 
 urlpatterns = [
-    path('', home, name='home'),                  # root trả response rõ ràng
-    path('api/forecast/', ForecastAPIView.as_view(), name='forecast-weather'),
-    # sau này có thể thêm:
-    # path('admin/', admin.site.urls),
-    # path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
-    # path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
+    path("api/forecast/", include("api.urls")),
+    path("api/forecast/deep-learning/", include("deep_learning.api.urls")),
+    path("api/forecast/schema/", SpectacularAPIView.as_view(), name="schema"),
+    path(
+        "api/forecast/schema/swagger-ui/",
+        SpectacularSwaggerView.as_view(url_name="schema"),
+        name="swagger-ui",
+    ),
+    path(
+        "api/forecast/schema/redoc/",
+        SpectacularRedocView.as_view(url_name="schema"),
+        name="redoc",
+    ),
 ]
