@@ -51,6 +51,53 @@ services:
       timeout: 5s
       retries: 5
 
+  # --- FORECAST DATABASE ---
+  forecast-db:
+    image: postgres:17-alpine
+    container_name: forecast-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
+      POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
+      POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+    volumes:
+      - forecast_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- FEEDBACK DATABASE ---
+  feedback-db:
+    image: postgres:17-alpine
+    container_name: feedback-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${FEEDBACK_DB_NAME:-feedback_db}
+      POSTGRES_USER: ${FEEDBACK_DB_USER:-feedback_user}
+      POSTGRES_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+    volumes:
+      - feedback_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${FEEDBACK_DB_USER:-feedback_user} -d ${FEEDBACK_DB_NAME:-feedback_db}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+
   # --- AUTH SERVICE (DJANGO) ---
   auth-service:
     build:
@@ -122,6 +169,72 @@ services:
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8001"
+             
+  # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
+  forecast-service:
+    build:
+      context: ./services/forecast-service
+      dockerfile: ./Dockerfile
+    container_name: forecast-service
+    restart: on-failure
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+      DB_USER: ${FORECAST_DB_USER:-forecast_user}
+      DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+      DB_HOST: forecast-db
+      DB_PORT: 5432
+    volumes:
+      - ./services/forecast-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      forecast-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8002"
+
+  # --- FEEDBACK SERVICE (DJANGO) ---
+  feedback-service:
+    build:
+      context: ./services/feedback-service
+      dockerfile: ./Dockerfile
+    container_name: feedback-service
+    restart: on-failure
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
+      DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
+      DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+      DB_HOST: feedback-db
+      DB_PORT: 5432
+      # --- MINIO ---
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: feedback
+    # ports:
+    #   - "8003:8003"
+    volumes:
+      - ./services/feedback-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      feedback-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8003"
+    
+
 
   # --- MINIO STORAGE (Object Storage) ---
   minio:
@@ -163,6 +276,7 @@ services:
 
       /usr/bin/mc anonymous set download myminio/iam;
       /usr/bin/mc anonymous set download myminio/campaign;
+      /usr/bin/mc anonymous set download myminio/feedback;
 
       echo 'Done.'; exit 0;"
     restart: "no"
@@ -179,6 +293,8 @@ services:
     depends_on:
       - auth-service
       - campaign-service
+      # - forecast-service
+      - feedback-service
     networks:
       - app-network
 
@@ -191,4 +307,7 @@ networks:
 volumes:
   auth_db_data:
   campaign_db_data:
+  forecast_db_data:
+  feedback_db_data:
+    
   minio_data:

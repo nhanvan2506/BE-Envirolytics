@@ -1,0 +1,19 @@
+# Dùng Python 3.12
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# 1. Cài tool cơ bản
+RUN apt-get update && \
+    apt-get install -y libpq-dev gcc git netcat-openbsd && \
+    rm -rf /var/lib/apt/lists/*
+
+# 2. Cài thư viện (Lưu ý đường dẫn này khớp với Context ../..)
+COPY ./requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# 3. TUYỆT ĐỐI KHÔNG COPY CODE Ở ĐÂY (Vì ta dùng Volume rồi)
+
+EXPOSE 8003
+
+CMD ["python", "manage.py", "runserver", "0.0.0.0:8003"]

@@ -72,10 +72,8 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Campaign Service API",
     "DESCRIPTION": "Campaign Service API for managing campaigns and campaign-related operations",
     "VERSION": "1.0.0",
-    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
-    "SERVE_AUTHENTICATION": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication"
-    ],
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    "SERVE_AUTHENTICATION": None,
     "SCHEMA_PATH_PREFIX": "/api/",
     "SERVERS": [
         {
@@ -118,7 +116,7 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_INDENT_ENUM": True,
     "ENUM_ADD_UNDERSCORES": True,
     "POSTPROCESSING_HOOKS": [
-        "drf_spectacular.hooks.postprocess_schema_enum_fields",
+        "drf_spectacular.hooks.postprocess_schema_enums",
     ],
     "REMOVE_REGEX_PATTERN": r"^/api/(?:schema|redoc|swagger)",
 }
