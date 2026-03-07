@@ -154,10 +154,8 @@ class WeatherPredictor:
 
         temps_scaled = temps[0, :steps].cpu().numpy()
 
-        # Tạo mảng giả đủ 16 feature để inverse_transform
         dummy = np.zeros((steps, len(self.features)))
 
-        # Gán nhiệt độ vào đúng vị trí index
         temp_idx = self.features.index("temperature_2m")
         dummy[:, temp_idx] = temps_scaled
 
@@ -176,11 +174,22 @@ class WeatherPredictor:
             dim=-1
         ).cpu().tolist()
 
+        # generate future timestamps based on last history entry
+        # assume hourly spacing
+        last_ts = history_df["timestamp"].max()
+        if not pd.api.types.is_datetime64_any_dtype(history_df["timestamp"]):
+            last_ts = pd.to_datetime(last_ts)
+        future_times = [
+            (last_ts + pd.Timedelta(hours=i + 1)).isoformat()
+            for i in range(steps)
+        ]
+
         return {
             "province": province_name,
+            "timestamps": future_times,
             "temperature": temps_real,
             "rain_prob": rain_probs,
-            "rain_class": rain_classes
+            "rain_class": rain_classes,
         }
 
     

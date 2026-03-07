@@ -80,14 +80,21 @@
 
 # test_data.py
 import numpy as np
+import pandas as pd
 from deep_learning.predictor import predictor  # import đúng đường dẫn
 
-# Giả lập input gần giống dữ liệu thời tiết (scaled)
-# Bạn có thể thay bằng dữ liệu thật từ CSV hoặc DB
-sample_input = np.random.normal(loc=0, scale=1, size=(24, 63, 18)).astype(np.float32)
-# Hoặc load từ file nếu có:
-# sample_input = np.load('some_sample.npy')
+# construct a fake history dataframe with timestamp column
+SEQ_LEN = 24
+features = predictor.features
+timestamps = pd.date_range(end=pd.Timestamp.now(), periods=SEQ_LEN, freq='H')
+history_df = pd.DataFrame(
+    np.random.randn(SEQ_LEN, len(features)),
+    columns=features,
+)
+history_df['timestamp'] = timestamps
+province_name = predictor.le.classes_[0]  # pick a known province
 
-result = predictor.predict(sample_input)
+# ask for only a few steps so output is manageable
+result = predictor.predict(history_df, province_name, steps=6)
 print("Dự đoán mẫu:")
 print(result)
