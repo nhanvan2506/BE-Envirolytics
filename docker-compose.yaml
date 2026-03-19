@@ -96,6 +96,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+      
+  # --- WEATHER DATABASE ---
+  weather-db:
+    image: postgres:17-alpine
+    container_name: weather-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${WEATHER_DB_NAME:-weather}
+      POSTGRES_USER: ${WEATHER_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+    volumes:
+      - weather_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    ports:
+      - "5436:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WEATHER_DB_USER:-postgres} -d ${WEATHER_DB_NAME:-weather}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
 
   # --- AUTH SERVICE (DJANGO) ---
@@ -233,7 +254,42 @@ services:
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8003"
-    
+
+
+  # --- WEATHER SERVICE (DJANGO) ---
+  weather-service:
+    build:
+      context: ./services/weather-service
+      dockerfile: ./Dockerfile
+    container_name: weather-service
+    restart: on-failure
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${WEATHER_DB_NAME:-weather}
+      DB_USER: ${WEATHER_DB_USER:-postgres}
+      DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+      DB_HOST: weather-db
+      DB_PORT: 5432
+      # MinIO (if the service uses MinIO)
+      MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
+      MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: weather
+      SPECTACULAR_SERVER_URL: "http://localhost"
+    volumes:
+      - ./services/weather-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      weather-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: >
+      sh -c "python manage.py migrate &&
+              python manage.py runserver 0.0.0.0:8004"
 
 
   # --- MINIO STORAGE (Object Storage) ---
@@ -295,6 +351,7 @@ services:
       - campaign-service
       # - forecast-service
       - feedback-service
+      - weather-service
     networks:
       - app-network
 
@@ -309,5 +366,6 @@ volumes:
   campaign_db_data:
   forecast_db_data:
   feedback_db_data:
+  weather_db_data:
     
   minio_data:
