@@ -5,6 +5,25 @@ from rest_framework import permissions
 logger = logging.getLogger(__name__)
 
 
+class IsAPIKeyOrAuthenticated(permissions.BasePermission):
+    """
+    Allow access if the request was authenticated via API key OR JWT.
+
+    This permission is intended for endpoints that support both API key auth
+    (for example via `APIKeyAuthentication`) and JWT-based authentication.
+    It grants permission when a valid user object is present and marked as
+    authenticated.
+    """
+
+    def has_permission(self, request, view):
+        # Safely retrieve user from request; some authentication backends may set
+        # request.user to None or an AnonymousUser.
+        user = getattr(request, "user", None)
+        if not user:
+            return False
+        return getattr(user, "is_authenticated", False)
+
+
 class IsAdmin(permissions.BasePermission):
     """
     Allows access only to users with the 'Admin' role.

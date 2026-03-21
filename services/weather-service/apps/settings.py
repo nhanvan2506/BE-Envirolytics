@@ -30,7 +30,7 @@ SECRET_KEY = env('SECRET_KEY', default='')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', default=False)
 
-ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost"])
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=['weather-service', 'localhost', '127.0.0.1'] )
 
 
 # Application definition
@@ -226,6 +226,9 @@ MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
 MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
 MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="feedback")
 
+# API key for NiFi / machine-to-machine ingestion
+WEATHER_INGEST_API_KEY = env("WEATHER_INGEST_API_KEY", default="")
+
 # Logging configuration
 LOGGING = {
     "version": 1,
@@ -258,6 +261,11 @@ LOGGING = {
             "propagate": False,
         },
         "api.authentication": {
+            "handlers": ["console", "file"],
+            "level": "DEBUG",
+            "propagate": False,
+        },
+        "api.ingestion_service": {
             "handlers": ["console", "file"],
             "level": "DEBUG",
             "propagate": False,

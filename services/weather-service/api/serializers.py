@@ -19,6 +19,7 @@ class DataProviderSerializer(serializers.ModelSerializer):
             "api_endpoint",
             "auth_config",
             "last_sync_at",
+            "is_active",
         ]
         read_only_fields = ["id", "last_sync_at"]
 
@@ -104,7 +105,9 @@ class WeatherSerializer(_BaseEnvironmentSerializer):
             "temp_c",
             "humidity_pct",
             "wind_speed_mps",
+            "wind_gust_mps",
             "wind_dir_deg",
+            "uv",
             "weather_code",
         ]
         read_only_fields = ["id", "ingested_at", "type", "provider"]
@@ -132,6 +135,22 @@ class WeatherSerializer(_BaseEnvironmentSerializer):
             return value
         if value < 0 or value >= 360:
             raise serializers.ValidationError("wind_dir_deg must be in [0, 360).")
+        return value
+
+    def validate_wind_gust_mps(self, value):
+        # Optional field — allow None, otherwise must be non-negative
+        if value is None:
+            return value
+        if value < 0:
+            raise serializers.ValidationError("wind_gust_mps must be non-negative.")
+        return value
+
+    def validate_uv(self, value):
+        # UV value / index must be non-negative if provided
+        if value is None:
+            return value
+        if value < 0:
+            raise serializers.ValidationError("uv must be non-negative.")
         return value
 
 

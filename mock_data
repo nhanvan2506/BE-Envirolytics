@@ -1,0 +1,61 @@
+docker compose exec -T weather-service python manage.py shell -c "
+import random
+from datetime import timedelta
+from django.utils import timezone
+from api.models import DataProvider, Weather, Air, Rainfall, QualityFlag
+
+def run_combined_mock():
+    # 1. Khởi tạo hoặc lấy Provider
+    provider, _ = DataProvider.objects.get_or_create(
+        name='Manual Mock Provider',
+        defaults={'api_endpoint': 'https://mock.api/v1', 'is_active': True}
+    )
+
+    # 2. Danh sách mã tỉnh GSO
+    gso_codes = [1, 26, 27, 22, 30, 31, 33, 34, 35, 36, 37, 2, 4, 6, 8, 10, 15, 19, 20, 24, 25, 11, 12, 14, 17, 38, 40, 42, 44, 45, 46, 48, 49, 51, 52, 54, 56, 58, 60, 62, 81, 66, 67, 68, 70, 72, 74, 75, 77, 79, 80, 82, 83, 84, 86, 87, 89, 91, 92, 93, 94, 95, 96]
+    
+    now = timezone.now()
+    w_list, a_list, r_list = [], [], []
+
+    print('🚀 Generating complete mock data (Weather + UV + Gust + Wind Dir + Air + Rain)...')
+
+    for h in range(24):
+        t = now - timedelta(hours=h)
+        for c in gso_codes:
+            # Full Weather Object
+            w_list.append(Weather(
+                observed_at=t, 
+                region_id=c, 
+                provider=provider, 
+                temp_c=random.uniform(20, 35), 
+                humidity_pct=random.uniform(50, 90), 
+                wind_speed_mps=random.uniform(1, 5),
+                wind_gust_mps=random.uniform(5, 12),
+                wind_dir_deg=random.uniform(0, 360), # Đã thêm hướng gió
+                uv=random.uniform(0, 11),
+                weather_code=random.choice(['clear', 'clouds', 'rain']), 
+                quality=QualityFlag.QC_PASSED
+            ))
+            
+            # Full Air Object
+            a_list.append(Air(
+                observed_at=t, region_id=c, provider=provider, 
+                aqi=random.randint(30, 150), pm2_5=random.uniform(10, 50), 
+                pm10=random.uniform(20, 80), quality=QualityFlag.QC_PASSED
+            ))
+            
+            # Full Rainfall Object
+            r_list.append(Rainfall(
+                observed_at=t, region_id=c, provider=provider, 
+                rainfall_mm=random.uniform(0, 5), quality=QualityFlag.QC_PASSED
+            ))
+
+    # 3. Bulk create với ignore_conflicts để tránh lỗi trùng lặp nếu chạy lại
+    Weather.objects.bulk_create(w_list, ignore_conflicts=True)
+    Air.objects.bulk_create(a_list, ignore_conflicts=True)
+    Rainfall.objects.bulk_create(r_list, ignore_conflicts=True)
+    
+    print(f'✅ Success! Total records created/checked: {len(w_list) * 3}')
+
+run_combined_mock()
+"

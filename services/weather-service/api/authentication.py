@@ -69,6 +69,53 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
             raise AuthenticationFailed(f"Token validation failed: {str(e)}")
 
 
+@dataclass
+class APIKeyUser:
+    """
+    Lightweight user object for API-key authenticated requests (e.g. NiFi).
+    """
+
+    id: str = "api-key-user"
+    username: str = "api-key"
+    is_authenticated: bool = True
+    is_active: bool = True
+    role: str = "service"
+
+    @property
+    def pk(self):
+        return self.id
+
+    @property
+    def is_anonymous(self):
+        return False
+
+
+class APIKeyAuthentication:
+    """
+    Simple API-key authentication via the X-API-Key header.
+    Validates the key against settings.WEATHER_INGEST_API_KEY.
+    """
+
+    def authenticate(self, request):
+        from django.conf import settings
+
+        api_key = request.META.get("HTTP_X_API_KEY")
+        if not api_key:
+            return None
+
+        expected_key = getattr(settings, "WEATHER_INGEST_API_KEY", None)
+        if not expected_key:
+            return None
+
+        if api_key != expected_key:
+            raise AuthenticationFailed("Invalid API key.")
+
+        return (APIKeyUser(), None)
+
+    def authenticate_header(self, request):
+        return "X-API-Key"
+
+
 # class MicroserviceJWTAuthentication(JWTAuthentication):
 #     """
 #     Custom JWT authentication for microservices.

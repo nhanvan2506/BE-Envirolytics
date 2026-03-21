@@ -5,17 +5,27 @@ from .views import (
     DataProviderViewSet,
     HealthCheckView,
     IngestAPIView,
+    IngestAirView,
+    IngestRainfallView,
+    IngestWeatherView,
+    MarkSyncView,
     RainfallViewSet,
-    # ViewSets used as function views via .as_view(mapping)
     WeatherViewSet,
 )
 
 urlpatterns = [
     # Health check (available at /api/weather/health/)
     path("health/", HealthCheckView.as_view(), name="health-check"),
-    # Ingestion endpoint
+
+    # --- Generic ingestion endpoint (accepts any type in payload) ---
     path("ingest/", IngestAPIView.as_view(), name="ingest"),
-    # Weather CRUD at root (mounted at /api/weather/)
+
+    # --- Type-specific ingestion endpoints (auto-set type) ---
+    path("ingest/weather/", IngestWeatherView.as_view(), name="ingest-weather"),
+    path("ingest/air/", IngestAirView.as_view(), name="ingest-air"),
+    path("ingest/rainfall/", IngestRainfallView.as_view(), name="ingest-rainfall"),
+
+    # --- Weather CRUD at root (mounted at /api/weather/) ---
     path(
         "",
         WeatherViewSet.as_view({"get": "list", "post": "create"}),
@@ -33,7 +43,8 @@ urlpatterns = [
         ),
         name="weather-detail",
     ),
-    # Air CRUD (UUID primary key)
+
+    # --- Air CRUD ---
     path(
         "air/",
         AirViewSet.as_view({"get": "list", "post": "create"}),
@@ -51,7 +62,8 @@ urlpatterns = [
         ),
         name="air-detail",
     ),
-    # Rainfall CRUD (UUID primary key)
+
+    # --- Rainfall CRUD ---
     path(
         "rainfall/",
         RainfallViewSet.as_view({"get": "list", "post": "create"}),
@@ -69,7 +81,8 @@ urlpatterns = [
         ),
         name="rainfall-detail",
     ),
-    # DataProvider CRUD (integer primary key)
+
+    # --- DataProvider CRUD ---
     path(
         "providers/",
         DataProviderViewSet.as_view({"get": "list", "post": "create"}),
@@ -86,5 +99,12 @@ urlpatterns = [
             }
         ),
         name="provider-detail",
+    ),
+
+    # --- Mark provider sync ---
+    path(
+        "providers/<int:id>/mark_sync/",
+        MarkSyncView.as_view(),
+        name="provider-mark-sync",
     ),
 ]

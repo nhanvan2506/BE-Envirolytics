@@ -177,11 +177,18 @@ def parse_and_prepare_instance(
             data.get("type") or data.get("data_type") or data.get("dtype")
         )
         observed_at = _parse_datetime(
-            data.get("observed_at") or data.get("timestamp") or data.get("time")
+            data.get("observed_at")
+            or data.get("observed_at_unix")
+            or data.get("timestamp")
+            or data.get("time")
         )
         region_id = data.get("region_id")
         if region_id is None:
-            raise ValueError("region_id is required")
+            external_id = data.get("id")
+            if external_id:
+                region_id = WEATHER_ID_TO_GSO.get(int(external_id))
+            else:
+                raise ValueError("region_id is required")
 
         common_kwargs = {
             "observed_at": observed_at,
@@ -210,15 +217,35 @@ def parse_and_prepare_instance(
             wind_speed_mps = _to_decimal(
                 data.get("wind_speed_mps") or data.get("wind_speed"), "wind_speed_mps"
             )
+
+            # Optional wind gust value (accept multiple possible keys)
+            wind_gust_val = (
+                data.get("wind_gust_mps")
+                or data.get("wind_gust")
+                or data.get("wind_gusts")
+                or data.get("gust")
+            )
+            wind_gust_mps = (
+                _to_decimal(wind_gust_val, "wind_gust_mps")
+                if wind_gust_val is not None
+                else None
+            )
+
+            # Optional UV / UV index value (accept uvi, uv_index, uv)
+            uv_val = data.get("uv") or data.get("uv_index") or data.get("uvi")
+            uv_parsed = _to_decimal(uv_val, "uv") if uv_val is not None else None
+
             instance = Weather(
                 temp_c=temp_c,
                 humidity_pct=humidity_pct,
                 wind_speed_mps=wind_speed_mps,
+                wind_gust_mps=wind_gust_mps,
                 wind_dir_deg=(
                     Decimal(str(data["wind_dir_deg"]))
                     if data.get("wind_dir_deg") is not None
                     else None
                 ),
+                uv=uv_parsed,
                 weather_code=data.get("weather_code") or data.get("wx_code"),
                 **common_kwargs,
             )
@@ -327,13 +354,19 @@ def ingest_payload(
     # Bulk save each model type
     try:
         if weather_objs:
-            Weather.objects.bulk_create(weather_objs, batch_size=batch_size)
+            Weather.objects.bulk_create(
+                weather_objs, batch_size=batch_size, ignore_conflicts=True
+            )
             created_count += len(weather_objs)
         if air_objs:
-            Air.objects.bulk_create(air_objs, batch_size=batch_size)
+            Air.objects.bulk_create(
+                air_objs, batch_size=batch_size, ignore_conflicts=True
+            )
             created_count += len(air_objs)
         if rain_objs:
-            Rainfall.objects.bulk_create(rain_objs, batch_size=batch_size)
+            Rainfall.objects.bulk_create(
+                rain_objs, batch_size=batch_size, ignore_conflicts=True
+            )
             created_count += len(rain_objs)
     except Exception as e:
         logger.exception("Bulk create failed: %s", e)
@@ -344,6 +377,11 @@ def ingest_payload(
                 created_count += 1
             except Exception as e2:
                 errors.append({"record": repr(inst.__dict__), "error": str(e2)})
+
+    # Update provider's last_sync_at on successful ingestion
+    if provider and created_count > 0:
+        provider.last_sync_at = timezone.now()
+        provider.save(update_fields=["last_sync_at"])
 
     return {"created": created_count, "errors": errors, "total_received": len(records)}
 
