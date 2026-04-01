@@ -67,8 +67,8 @@ REST_FRAMEWORK = {
 }
 
 SPECTACULAR_SETTINGS = {
-    "TITLE": "Campaign Service API",
-    "DESCRIPTION": "Campaign Service API for managing campaigns and campaign-related operations",
+    "TITLE": "Feedback Service API",
+    "DESCRIPTION": "Feedback Service API for managing feedbacks and feedback-related operations",
     "VERSION": "1.0.0",
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
     "SERVE_AUTHENTICATION": None,

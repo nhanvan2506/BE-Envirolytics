@@ -17,7 +17,7 @@ from .serializers import (
     FeedbackSerializer,
     FeedbackCommentSerializer,
     FeedbackLikeSerializer,
-    AttachmentSerializer,
+    AttachmentSerializer,   
     FeedbackModerationSerializer
 )
 

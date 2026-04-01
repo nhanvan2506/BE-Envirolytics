@@ -67,7 +67,11 @@ services:
     ports:
       - "5434:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -97,6 +101,30 @@ services:
       timeout: 5s
       retries: 5
 
+  # --- WEATHER DATABASE ---
+  weather-db:
+    image: postgres:17-alpine
+    container_name: weather-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${WEATHER_DB_NAME:-weather}
+      POSTGRES_USER: ${WEATHER_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+    volumes:
+      - weather_db_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    ports:
+      - "5436:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${WEATHER_DB_USER:-postgres} -d ${WEATHER_DB_NAME:-weather}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   # --- AUTH SERVICE (DJANGO) ---
   auth-service:
@@ -169,7 +197,7 @@ services:
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8001"
-             
+
   # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
   forecast-service:
     build:
@@ -233,10 +261,80 @@ services:
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8003"
-    
 
+  # --- WEATHER SERVICE (DJANGO) ---
+  weather-service:
+    build:
+      context: ./services/weather-service
+      dockerfile: ./Dockerfile
+    container_name: weather-service
+    restart: on-failure
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${WEATHER_DB_NAME:-weather}
+      DB_USER: ${WEATHER_DB_USER:-postgres}
+      DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+      DB_HOST: weather-db
+      DB_PORT: 5432
+      # MinIO (if the service uses MinIO)
+      MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
+      MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: weather
+      SPECTACULAR_SERVER_URL: "http://localhost"
+      WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+    volumes:
+      - ./services/weather-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      weather-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: >
+      sh -c "python manage.py migrate &&
+              python manage.py runserver 0.0.0.0:8004"
 
-  # --- MINIO STORAGE (Object Storage) ---
+  # --- APACHE NIFI (Data Ingestion Pipeline) ---
+  nifi:
+    image: apache/nifi:2.8.0
+    container_name: nifi
+    restart: unless-stopped
+    environment:
+      # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
+      - NIFI_WEB_HTTP_PORT=8080
+      - NIFI_WEB_HTTP_HOST=0.0.0.0
+      # Enable NiFi HTTPS listener on 8443 so nginx can proxy to it
+      - NIFI_WEB_HTTPS_PORT=8443
+      - NIFI_WEB_HTTPS_HOST=0.0.0.0
+
+      # --- CẤU HÌNH PROXY (Quan trọng để NiFi tin tưởng Nginx) ---
+      - NIFI_WEB_PROXY_HOST=localhost:443
+      - NIFI_WEB_PROXY_CONTEXT_PATH=/nifi
+
+      # --- TÀI KHOẢN ĐĂNG NHẬP ---
+      - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USER:-admin}
+      - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:-admin123456789}
+
+      # --- TỐI ƯU TÀI NGUYÊN ---
+      - NIFI_JVM_HEAP_INIT=1g
+      - NIFI_JVM_HEAP_MAX=2g
+
+      # --- BIẾN MÔI TRƯỜNG WEATHER API ---
+      - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY}
+      - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
+      - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
+      - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:-change-me-in-production}
+    volumes:
+      - nifi_data:/opt/nifi/nifi-current/data
+      - ./nifi/logs:/opt/nifi/nifi-current/logs
+      - ./nifi/templates:/opt/nifi/nifi-current/templates
+    networks:
+      - app-network
+
   minio:
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
     container_name: minio-storage
@@ -288,13 +386,16 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
+      - ./nginx/certs:/etc/nginx/certs:ro
     depends_on:
       - auth-service
       - campaign-service
       # - forecast-service
       - feedback-service
+      - weather-service
     networks:
       - app-network
 
@@ -309,5 +410,7 @@ volumes:
   campaign_db_data:
   forecast_db_data:
   feedback_db_data:
-    
+  weather_db_data:
+
   minio_data:
+  nifi_data:

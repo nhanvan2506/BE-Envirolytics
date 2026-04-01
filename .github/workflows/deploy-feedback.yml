@@ -1,0 +1,53 @@
+name: Deploy Feedback Service
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'services/feedback-service/**'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/feedback-service 
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: type=sha,latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/feedback-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DROPLET_IP }}
+          username: ${{ secrets.DROPLET_USER }}
+          key: ${{ secrets.DROPLET_SSH_KEY }}
+          port: 2222
+          script: |
+            docker service update \
+              --image ghcr.io/${{ github.repository_owner }}/feedback-service:sha-${{ github.sha }} \
+              --with-registry-auth \
+              envirolytics_feedback-db # Lưu ý: feedback đang được gom chung vào file compose dưới dạng DB, nếu có feedback-service riêng, hãy đổi thành envirolytics_feedback-service
