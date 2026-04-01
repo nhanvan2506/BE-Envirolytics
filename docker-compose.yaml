@@ -134,6 +134,7 @@ services:
     container_name: auth-service
     restart: on-failure
     environment:
+      APP_PORT: 8000
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
       DB_ENGINE: django.db.backends.postgresql
@@ -170,6 +171,7 @@ services:
     container_name: campaign-service
     restart: on-failure
     environment:
+      APP_PORT: 8001
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
       DB_ENGINE: django.db.backends.postgresql
@@ -206,6 +208,7 @@ services:
     container_name: forecast-service
     restart: on-failure
     environment:
+      APP_PORT: 8002
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
       DB_ENGINE: django.db.backends.postgresql
@@ -234,6 +237,7 @@ services:
     container_name: feedback-service
     restart: on-failure
     environment:
+      APP_PORT: 8003
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
       DB_ENGINE: django.db.backends.postgresql
@@ -270,6 +274,7 @@ services:
     container_name: weather-service
     restart: on-failure
     environment:
+      APP_PORT: 8004
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
       DB_ENGINE: django.db.backends.postgresql

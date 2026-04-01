@@ -14,7 +14,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # 3. TUYỆT ĐỐI KHÔNG COPY CODE Ở ĐÂY (Vì ta dùng Volume rồi)
 COPY . .
+RUN chmod +x /app/start.sh
 
 EXPOSE 8003
 
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8003"]
+CMD ["/app/start.sh"]

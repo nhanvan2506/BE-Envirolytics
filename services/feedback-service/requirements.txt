@@ -7,3 +7,4 @@ djangorestframework-simplejwt
 django-filter
 drf-spectacular
 boto3
+gunicorn
