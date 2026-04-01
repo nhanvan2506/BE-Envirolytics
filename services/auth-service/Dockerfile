@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # 3. TUYỆT ĐỐI KHÔNG COPY CODE Ở ĐÂY (Vì ta dùng Volume rồi)
 COPY . .
-RUN chmod +x /app/start.sh
+RUN chmod +x /app/start.sh /app/start-migrate.sh
 
 EXPOSE 8000
 

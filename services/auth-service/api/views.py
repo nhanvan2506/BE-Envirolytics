@@ -55,6 +55,7 @@ def set_auth_cookies(
         "secure": not settings.DEBUG,  # True in production
         "samesite": "Lax",
         "path": "/",
+        "domain": ".envirolytics.app",
     }
 
     # 1. Access Token (HTTP Only, Short lived)

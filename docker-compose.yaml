@@ -126,6 +126,165 @@ services:
       timeout: 5s
       retries: 5
 
+  # ==========================================
+  # MIGRATION SERVICES (Run once, then exit)
+  # ==========================================
+
+  # --- AUTH MIGRATION SERVICE ---
+  auth-migrate:
+    build:
+      context: ./services/auth-service
+      dockerfile: ./Dockerfile
+    container_name: auth-migrate
+    restart: "no"
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${AUTH_DB_NAME:-auth_db}
+      DB_USER: ${AUTH_DB_USER:-auth_user}
+      DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+      DB_HOST: auth-db
+      DB_PORT: 5432
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: iam
+    volumes:
+      - ./services/auth-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: /app/start-migrate.sh
+
+  # --- CAMPAIGN MIGRATION SERVICE ---
+  campaign-migrate:
+    build:
+      context: ./services/campaign-service
+      dockerfile: ./Dockerfile
+    container_name: campaign-migrate
+    restart: "no"
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
+      DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
+      DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+      DB_HOST: campaign-db
+      DB_PORT: 5432
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: campaign
+    volumes:
+      - ./services/campaign-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      campaign-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: /app/start-migrate.sh
+
+  # --- FORECAST MIGRATION SERVICE ---
+  forecast-migrate:
+    build:
+      context: ./services/forecast-service
+      dockerfile: ./Dockerfile
+    container_name: forecast-migrate
+    restart: "no"
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+      DB_USER: ${FORECAST_DB_USER:-forecast_user}
+      DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+      DB_HOST: forecast-db
+      DB_PORT: 5432
+    volumes:
+      - ./services/forecast-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      forecast-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: /app/start-migrate.sh
+
+  # --- FEEDBACK MIGRATION SERVICE ---
+  feedback-migrate:
+    build:
+      context: ./services/feedback-service
+      dockerfile: ./Dockerfile
+    container_name: feedback-migrate
+    restart: "no"
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
+      DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
+      DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+      DB_HOST: feedback-db
+      DB_PORT: 5432
+      MINIO_ENDPOINT_INTERNAL: http://minio:9000
+      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: feedback
+    volumes:
+      - ./services/feedback-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      feedback-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: /app/start-migrate.sh
+
+  # --- WEATHER MIGRATION SERVICE ---
+  weather-migrate:
+    build:
+      context: ./services/weather-service
+      dockerfile: ./Dockerfile
+    container_name: weather-migrate
+    restart: "no"
+    environment:
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${WEATHER_DB_NAME:-weather}
+      DB_USER: ${WEATHER_DB_USER:-postgres}
+      DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+      DB_HOST: weather-db
+      DB_PORT: 5432
+      MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
+      MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: weather
+      WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+    volumes:
+      - ./services/weather-service:/app
+      - ./shared:/app/shared
+    depends_on:
+      weather-db:
+        condition: service_healthy
+    networks:
+      - app-network
+    command: /app/start-migrate.sh
+
+  # ==========================================
+  # APP SERVICES (App Server ONLY - no migrations)
+  # ==========================================
+
   # --- AUTH SERVICE (DJANGO) ---
   auth-service:
     build:
@@ -143,25 +302,21 @@ services:
       DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
       DB_HOST: auth-db
       DB_PORT: 5432
-      # --- MINIO ---
       MINIO_ENDPOINT_INTERNAL: http://minio:9000
       MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET_NAME: iam
-    # ports:
-    #   - "8000:8000"
     volumes:
       - ./services/auth-service:/app
       - ./shared:/app/shared
     depends_on:
       auth-db:
         condition: service_healthy
+      auth-migrate:
+        condition: service_completed_successfully
     networks:
       - app-network
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8000"
 
   # --- CAMPAIGN SERVICE (DJANGO) ---
   campaign-service:
@@ -180,25 +335,21 @@ services:
       DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
       DB_HOST: campaign-db
       DB_PORT: 5432
-      # --- MINIO ---
       MINIO_ENDPOINT_INTERNAL: http://minio:9000
       MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET_NAME: campaign
-    # ports:
-    #   - "8001:8001"
     volumes:
       - ./services/campaign-service:/app
       - ./shared:/app/shared
     depends_on:
       campaign-db:
         condition: service_healthy
+      campaign-migrate:
+        condition: service_completed_successfully
     networks:
       - app-network
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8001"
 
   # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
   forecast-service:
@@ -223,11 +374,10 @@ services:
     depends_on:
       forecast-db:
         condition: service_healthy
+      forecast-migrate:
+        condition: service_completed_successfully
     networks:
       - app-network
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8002"
 
   # --- FEEDBACK SERVICE (DJANGO) ---
   feedback-service:
@@ -246,25 +396,21 @@ services:
       DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
       DB_HOST: feedback-db
       DB_PORT: 5432
-      # --- MINIO ---
       MINIO_ENDPOINT_INTERNAL: http://minio:9000
       MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET_NAME: feedback
-    # ports:
-    #   - "8003:8003"
     volumes:
       - ./services/feedback-service:/app
       - ./shared:/app/shared
     depends_on:
       feedback-db:
         condition: service_healthy
+      feedback-migrate:
+        condition: service_completed_successfully
     networks:
       - app-network
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8003"
 
   # --- WEATHER SERVICE (DJANGO) ---
   weather-service:
@@ -283,7 +429,6 @@ services:
       DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
       DB_HOST: weather-db
       DB_PORT: 5432
-      # MinIO (if the service uses MinIO)
       MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
       MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
@@ -297,11 +442,10 @@ services:
     depends_on:
       weather-db:
         condition: service_healthy
+      weather-migrate:
+        condition: service_completed_successfully
     networks:
       - app-network
-    command: >
-      sh -c "python manage.py migrate &&
-              python manage.py runserver 0.0.0.0:8004"
 
   # --- APACHE NIFI (Data Ingestion Pipeline) ---
   nifi:
@@ -398,7 +542,6 @@ services:
     depends_on:
       - auth-service
       - campaign-service
-      # - forecast-service
       - feedback-service
       - weather-service
     networks:

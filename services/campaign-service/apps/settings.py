@@ -42,6 +42,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "corsheaders",
     "api",
     "rest_framework",
     "rest_framework_simplejwt",
@@ -51,6 +52,7 @@ INSTALLED_APPS = [
 
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -269,3 +271,31 @@ LOGGING = {
         },
     },
 }
+
+# ============================================================================
+# CORS and CSRF Configuration
+# ============================================================================
+CORS_ALLOWED_ORIGINS = [
+    "https://envirolytics.app",
+    "https://www.envirolytics.app",
+]
+
+CORS_ALLOW_CREDENTIALS = True
+
+CORS_ALLOW_HEADERS = [
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "content-type",
+    "dnt",
+    "origin",
+    "user-agent",
+    "x-csrftoken",
+    "x-requested-with",
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    "https://envirolytics.app",
+    "https://www.envirolytics.app",
+    "https://api.envirolytics.app",
+]

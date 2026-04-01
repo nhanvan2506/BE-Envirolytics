@@ -43,6 +43,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "corsheaders",
     "api",
     "rest_framework",
     "rest_framework_simplejwt",
@@ -105,30 +106,18 @@ SPECTACULAR_SETTINGS = {
 # ============================================================================
 # MinIO S3 Configuration
 # ============================================================================
-MINIO_ENDPOINT_INTERNAL = env(
-    "MINIO_ENDPOINT_INTERNAL", 
-    default="http://minio:9000"
-)
+MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9000")
 MINIO_ENDPOINT_EXTERNAL = env(
-    "MINIO_ENDPOINT_EXTERNAL", 
-    default="http://localhost:9000"
+    "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
 )
-MINIO_ROOT_USER = env(
-    "MINIO_ROOT_USER", 
-    default="minioadmin"
-)
-MINIO_ROOT_PASSWORD = env(
-    "MINIO_ROOT_PASSWORD", 
-    default="minioadminpassword"
-)
-MINIO_BUCKET_IAM = env(
-    "MINIO_BUCKET_IAM", 
-    default="iam"
-)
+MINIO_ROOT_USER = env("MINIO_ROOT_USER", default="minioadmin")
+MINIO_ROOT_PASSWORD = env("MINIO_ROOT_PASSWORD", default="minioadminpassword")
+MINIO_BUCKET_IAM = env("MINIO_BUCKET_IAM", default="iam")
 
 AUTH_USER_MODEL = "api.User"
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -210,3 +199,31 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = "static/"
+
+# ============================================================================
+# CORS and CSRF Configuration
+# ============================================================================
+CORS_ALLOWED_ORIGINS = [
+    "https://envirolytics.app",
+    "https://www.envirolytics.app",
+]
+
+CORS_ALLOW_CREDENTIALS = True
+
+CORS_ALLOW_HEADERS = [
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "content-type",
+    "dnt",
+    "origin",
+    "user-agent",
+    "x-csrftoken",
+    "x-requested-with",
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    "https://envirolytics.app",
+    "https://www.envirolytics.app",
+    "https://api.envirolytics.app",
+]

@@ -1,17 +1,15 @@
 #!/bin/sh
-# start.sh
+# start.sh - App Server ONLY (no migrations)
+# NOTE: Database migrations are handled by the separate campaign-migrate service
+# This script only runs the application server (Django or Gunicorn)
 
-echo "1. Chạy Database Migrations..."
-python manage.py migrate --noinput
+echo "🚀 Starting campaign-service application server..."
 
-echo "2. Khởi động Web Server..."
-# Tự động chọn lệnh dựa vào biến DEBUG từ .env
+# Auto-detect debug mode and run appropriate server
 if [ "$DEBUG" = "True" ]; then
-    echo "Môi trường Dev: Đang chạy Django Runserver..."
-    # Dùng exec để tiến trình này thay thế shell, giúp Docker bắt log chuẩn hơn
+    echo "📝 Development mode: Running Django development server..."
     exec python manage.py runserver 0.0.0.0:${APP_PORT:-8001}
 else
-    echo "Môi trường Production: Đang chạy Gunicorn..."
-    # Khi lên Prod, chỉ cần sửa DEBUG=False trong Ansible, nó tự chuyển qua Gunicorn!
-    exec gunicorn apps.wsgi:application --bind 0.0.0.0:${APP_PORT:-8001} --workers 3
+    echo "⚙️ Production mode: Running Gunicorn..."
+    exec gunicorn apps.wsgi:application --bind 0.0.0.0:${APP_PORT:-8001} --workers 3 --worker-class sync --timeout 60
 fi
