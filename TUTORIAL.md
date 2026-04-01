@@ -429,12 +429,4 @@ docker-compose up -d --build auth-service
 - Ports 5432, 5433 are exposed for development — remove in production
 - Change default database credentials
 
-## Next Steps
-
-1. ✅ Services are running on Docker
-2. ✅ Nginx is routing requests correctly
-3. ✅ JWT authentication is working
-4. Next: Add more campaign endpoints and implement permission classes
-5. Next: Set up automated tests
-6. Next: Deploy to production with proper SSL/TLS certificates
 ```

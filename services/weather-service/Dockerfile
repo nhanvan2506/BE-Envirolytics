@@ -13,6 +13,7 @@ COPY ./requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 3. TUYỆT ĐỐI KHÔNG COPY CODE Ở ĐÂY (Vì ta dùng Volume rồi)
+COPY . .
 
 EXPOSE 8004
 

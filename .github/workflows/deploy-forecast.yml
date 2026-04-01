@@ -6,10 +6,11 @@ on:
       - main
     paths:
       - 'services/forecast-service/**'
-
+  workflow_dispatch:
+  
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/forecast-service 
+  IMAGE_NAME: shinigamiv2/forecast-service 
 
 jobs:
   build-and-push:
@@ -28,7 +29,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: type=sha,latest
+          tags: |
+            type=sha
+            type=raw,value=latest
       - uses: docker/build-push-action@v5
         with:
           context: ./services/forecast-service
@@ -45,9 +48,19 @@ jobs:
   #         host: ${{ secrets.DROPLET_IP }}
   #         username: ${{ secrets.DROPLET_USER }}
   #         key: ${{ secrets.DROPLET_SSH_KEY }}
-  #         port: 2222
+  #         port: ${{ secrets.DROPLET_SSH_PORT }}
   #         script: |
-  #           docker service update \
-  #             --image ghcr.io/${{ github.repository_owner }}/forecast-service:sha-${{ github.sha }} \
-  #             --with-registry-auth \
-  #             envirolytics_forecast-service
+            # cd /opt/microservices
+            
+            # # 1. Load biến môi trường từ file .env vào session này
+            # # Swarm cần các biến này để điền vào compose.yml (như ${DB_PASSWORD})
+            # export $(grep -v '^#' .env | xargs)
+            
+            # # 2. Ép Manager kéo bản Build mới nhất từ GitHub về
+            # # (Bước này cực kỳ quan trọng để Swarm thấy Image có thay đổi)
+            # docker pull ghcr.io/shinigamiv2/forecast-service:latest
+            
+            # # 3. Kích hoạt Swarm cập nhật (Stack Deploy)
+            # # -c compose.yml: Dùng file cấu hình tổng của bạn
+            # # envirolytics: Tên của Stack (giữ nguyên để đồng bộ)
+            # docker stack deploy -c compose.yml envirolytics --with-registry-auth --prune
