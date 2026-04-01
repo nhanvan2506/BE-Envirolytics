@@ -1,0 +1,187 @@
+# ============================================================
+# Workflow tổng hợp: Build song song + Deploy tuần tự
+# ------------------------------------------------------------
+# TODO: Tối ưu sau - Dùng dorny/paths-filter để chỉ build
+#   service nào có thay đổi, thay vì build tất cả 5 services.
+#   Ref: https://github.com/dorny/paths-filter
+# ============================================================
+name: Build & Deploy All Services
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'services/auth-service/**'
+      - 'services/campaign-service/**'
+      - 'services/feedback-service/**'
+      - 'services/forecast-service/**'
+      - 'services/weather-service/**'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # ============================================================
+  # BUILD JOBS - Chạy song song (parallel)
+  # ============================================================
+  build-auth:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/shinigamiv2/auth-service
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/auth-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  build-campaign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/shinigamiv2/campaign-service
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/campaign-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  build-feedback:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/shinigamiv2/feedback-service
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/feedback-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  build-forecast:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/shinigamiv2/forecast-service
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/forecast-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  build-weather:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/shinigamiv2/weather-service
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./services/weather-service
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  # ============================================================
+  # DEPLOY JOB - Đợi TẤT CẢ build xong mới chạy (sequential)
+  # ============================================================
+  deploy-to-swarm:
+    needs: [build-auth, build-campaign, build-feedback, build-forecast, build-weather]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to Docker Swarm
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DROPLET_IP }}
+          username: ${{ secrets.DROPLET_USER }}
+          key: ${{ secrets.DROPLET_SSH_KEY }}
+          port: ${{ secrets.DROPLET_SSH_PORT }}
+          script: |
+            cd /opt/microservices
+
+            # 1. Load biến môi trường từ file .env
+            export $(grep -v '^#' .env | xargs)
+
+            # 2. Kéo tất cả image mới nhất về
+            docker pull ghcr.io/shinigamiv2/auth-service:latest
+            docker pull ghcr.io/shinigamiv2/campaign-service:latest
+            docker pull ghcr.io/shinigamiv2/feedback-service:latest
+            docker pull ghcr.io/shinigamiv2/forecast-service:latest
+            docker pull ghcr.io/shinigamiv2/weather-service:latest
+
+            # 3. Gọi 1 lệnh deploy DUY NHẤT
+            docker stack deploy -c compose.yml envirolytics --with-registry-auth --prune
