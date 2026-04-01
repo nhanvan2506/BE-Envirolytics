@@ -27,7 +27,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .models import Air, DataProvider, DataType, Rainfall, Weather
+from .models import Air, DataProvider, DataType, QualityFlag, Rainfall, Weather
 
 logger = logging.getLogger(__name__)
 
@@ -191,10 +191,11 @@ def parse_and_prepare_instance(
                 raise ValueError("region_id is required")
 
         common_kwargs = {
+            "type": record_type,
             "observed_at": observed_at,
             "region_id": int(region_id),
             "provider": provider,
-            "quality": data.get("quality"),
+            "quality": data.get("quality") or QualityFlag.QC_PASSED,
         }
         # optional coordinates
         lat = data.get("location_lat") or data.get("lat")
