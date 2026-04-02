@@ -52,31 +52,31 @@ services:
       retries: 5
 
   # --- FORECAST DATABASE ---
-  forecast-db:
-    image: postgres:17-alpine
-    container_name: forecast-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
-      POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
-      POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-    volumes:
-      - forecast_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    ports:
-      - "5434:5432"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  # --- FEEDBACK DATABASE ---
+#   forecast-db:
+#     image: postgres:17-alpine
+#     container_name: forecast-db
+#     restart: unless-stopped
+#     environment:
+#       POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
+#       POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
+#       POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+#     volumes:
+#       - forecast_db_data:/var/lib/postgresql/data
+#     networks:
+#       - app-network
+#     ports:
+#       - "5434:5432"
+#     healthcheck:
+#       test:
+#         [
+#           "CMD-SHELL",
+#           "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}",
+#         ]
+#       interval: 5s
+#       timeout: 5s
+#       retries: 5
+# 
+#   # --- FEEDBACK DATABASE ---
   feedback-db:
     image: postgres:17-alpine
     container_name: feedback-db
@@ -193,32 +193,32 @@ services:
     command: /app/start-migrate.sh
 
   # --- FORECAST MIGRATION SERVICE ---
-  forecast-migrate:
-    build:
-      context: ./services/forecast-service
-      dockerfile: ./Dockerfile
-    container_name: forecast-migrate
-    restart: "no"
-    environment:
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-      DB_USER: ${FORECAST_DB_USER:-forecast_user}
-      DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-      DB_HOST: forecast-db
-      DB_PORT: 5432
-    volumes:
-      - ./services/forecast-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      forecast-db:
-        condition: service_healthy
-    networks:
-      - app-network
-    command: /app/start-migrate.sh
-
-  # --- FEEDBACK MIGRATION SERVICE ---
+#   # forecast-migrate:
+#   #   build:
+#   #     context: ./services/forecast-service
+#   #     dockerfile: ./Dockerfile
+#   #   container_name: forecast-migrate
+#   #   restart: "no"
+#   #   environment:
+#   #     DEBUG: ${DEBUG:-True}
+#   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+#   #     DB_ENGINE: django.db.backends.postgresql
+#   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+#   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
+#   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+#   #     DB_HOST: forecast-db
+#   #     DB_PORT: 5432
+#   #   volumes:
+#   #     - ./services/forecast-service:/app
+#   #     - ./shared:/app/shared
+#   #   depends_on:
+#   #     forecast-db:
+#   #       condition: service_healthy
+#   #   networks:
+#   #     - app-network
+#   #   command: /app/start-migrate.sh
+# 
+#   # --- FEEDBACK MIGRATION SERVICE ---
   feedback-migrate:
     build:
       context: ./services/feedback-service
@@ -352,34 +352,34 @@ services:
       - app-network
 
   # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
-  forecast-service:
-    build:
-      context: ./services/forecast-service
-      dockerfile: ./Dockerfile
-    container_name: forecast-service
-    restart: on-failure
-    environment:
-      APP_PORT: 8002
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-      DB_USER: ${FORECAST_DB_USER:-forecast_user}
-      DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-      DB_HOST: forecast-db
-      DB_PORT: 5432
-    volumes:
-      - ./services/forecast-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      forecast-db:
-        condition: service_healthy
-      forecast-migrate:
-        condition: service_completed_successfully
-    networks:
-      - app-network
-
-  # --- FEEDBACK SERVICE (DJANGO) ---
+#   # forecast-service:
+#   #   build:
+#   #     context: ./services/forecast-service
+#   #     dockerfile: ./Dockerfile
+#   #   container_name: forecast-service
+#   #   restart: on-failure
+#   #   environment:
+#   #     APP_PORT: 8002
+#   #     DEBUG: ${DEBUG:-True}
+#   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+#   #     DB_ENGINE: django.db.backends.postgresql
+#   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+#   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
+#   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+#   #     DB_HOST: forecast-db
+#   #     DB_PORT: 5432
+#   #   volumes:
+#   #     - ./services/forecast-service:/app
+#   #     - ./shared:/app/shared
+#   #   depends_on:
+#   #     forecast-db:
+#   #       condition: service_healthy
+#   #     forecast-migrate:
+#   #       condition: service_completed_successfully
+#   #   networks:
+#   #     - app-network
+# 
+#   # --- FEEDBACK SERVICE (DJANGO) ---
   feedback-service:
     build:
       context: ./services/feedback-service

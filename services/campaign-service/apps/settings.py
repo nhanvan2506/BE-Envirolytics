@@ -276,6 +276,8 @@ LOGGING = {
 # CORS and CSRF Configuration
 # ============================================================================
 CORS_ALLOWED_ORIGINS = [
+    "http://localhost",
+    "http://localhost:5173",
     "https://envirolytics.app",
     "https://www.envirolytics.app",
 ]
