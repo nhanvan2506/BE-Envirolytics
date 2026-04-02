@@ -1,6 +1,8 @@
 # Virtual envs
 venv/
 env/
+.env/
+myenv/
 .venv/
 ENV/
 
@@ -31,4 +33,13 @@ media/
 
 **/*.pt
 **/*.pkl
+**/*.pth
 **/*.csv
+**/*.grib
+**/*.npz
+**/*.json
+**/*.png
+**/*.jpg
+**/*.joblib
+**/*.jpeg
+**/*.cfg

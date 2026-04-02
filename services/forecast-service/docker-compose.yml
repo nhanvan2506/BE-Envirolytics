@@ -35,6 +35,8 @@ services:
       POSTGRES_DB: forecast_db
       POSTGRES_USER: forecast_user
       POSTGRES_PASSWORD: forecast_password
+    ports:
+      - "5433:5432"
     volumes:
       - forecast_db_data:/var/lib/postgresql/data
     healthcheck:
@@ -106,6 +108,8 @@ services:
       - forecast-service_nifi-flowfile:/opt/nifi/nifi-current/flowfile_repository
       - forecast-service_nifi-content:/opt/nifi/nifi-current/content_repository
       - forecast-service_nifi-provenance:/opt/nifi/nifi-current/provenance_repository
+      # Driver
+      - D:/nifi_drivers:/opt/nifi/drivers
     networks:
       - forecast-net
     restart: unless-stopped
