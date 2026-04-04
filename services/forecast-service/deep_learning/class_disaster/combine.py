@@ -1,5 +1,3 @@
-# !pip install cfgrib eccodes -q
-
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -12,8 +10,8 @@ warnings.filterwarnings("ignore")
 # ============================================================
 # PATHS — update dataset name to match your Kaggle input
 # ============================================================
-IBTRACS_PATH = "/kaggle/input/your-dataset-name/ibtracs.ALL.list.v04r01.csv"
-ERA5_PATH    = "/kaggle/input/your-dataset-name/data.grib"
+IBTRACS_PATH = "/kaggle/input/datasets/vvvann/convert-if-need/ibtracs.ALL.list.v04r01.csv"
+ERA5_PATH    = "/kaggle/input/datasets/vvvann/convert-if-need/data.grib"
 
 print(f"GRIB file size: {os.path.getsize(ERA5_PATH) / 1e9:.2f} GB")
 
@@ -125,6 +123,13 @@ print(f"  ERA5 dims: {dict(ds.dims)}")
 print(f"  Lat: {float(ds.latitude.min()):.1f} → {float(ds.latitude.max()):.1f}")
 print(f"  Lon: {float(ds.longitude.min()):.1f} → {float(ds.longitude.max()):.1f}")
 
+# Precompute lat/lon index arrays once — reused in every get_patch() call
+LAT_VALS = ds.latitude.values   # (nlat,)
+LON_VALS = ds.longitude.values  # (nlon,)
+NLAT     = len(LAT_VALS)
+NLON     = len(LON_VALS)
+print(f"  Precomputed grid: {NLAT} lat × {NLON} lon points")
+
 sample_time = df['ISO_TIME'].iloc[0]
 nearest_time_raw = ds.sel(time=sample_time, method='nearest').time.values
 nearest_time = pd.Timestamp(nearest_time_raw)
@@ -140,6 +145,10 @@ print("Difference   :", pd.Timestamp(nearest_time) - sample_time)
 # ============================================================
 def get_patch(ds, lat, lon, time, time_cache, size=PATCH_SIZE):
     time = pd.Timestamp(time)
+
+    # Prevent unbounded memory growth
+    if len(time_cache) > 500:
+        time_cache.clear()
 
     # Cache the lazy time slice (no data read yet)
     if time not in time_cache:
@@ -157,21 +166,19 @@ def get_patch(ds, lat, lon, time, time_cache, size=PATCH_SIZE):
 
     ds_t = time_cache[time]
 
-    if ds_t is None or 'latitude' not in ds_t or 'longitude' not in ds_t:
+    if ds_t is None:
         return None
 
-    lat_vals = ds_t.latitude.values   # small 1-D array, fine to load
-    lon_vals = ds_t.longitude.values
-
-    lat_idx = int(np.abs(lat_vals - lat).argmin())
-    lon_idx = int(np.abs(lon_vals - lon).argmin())
+    # Use precomputed global lat/lon arrays — no xarray coordinate access per call
+    lat_idx = int(np.abs(LAT_VALS - lat).argmin())
+    lon_idx = int(np.abs(LON_VALS - lon).argmin())
 
     half = size // 2  # 12 for size=25
 
     # Skip if too close to domain edge
     if (lat_idx < half or lon_idx < half or
-        lat_idx + half + 1 > ds_t.sizes['latitude'] or
-        lon_idx + half + 1 > ds_t.sizes['longitude']):
+        lat_idx + half + 1 > NLAT or
+        lon_idx + half + 1 > NLON):
         return None
 
     lat_slice = slice(lat_idx - half, lat_idx + half + 1)
@@ -200,6 +207,7 @@ track_windows = []
 patch_windows = []
 targets       = []
 meta          = []
+wind_target_arr = []
 
 print(f"\nBuilding windows (past={PAST_STEPS} steps, future={FUTURE_STEPS} steps)...")
 
@@ -241,6 +249,9 @@ for sid, storm in df.groupby('SID'):
             prev_lat = row['LAT']
             prev_lon = row['LON']
 
+        wind_speeds = future_rows['USA_WIND'].values.astype(np.float32)  # shape (FUTURE_STEPS,) in knots
+        wind_target_arr.append(wind_speeds)
+
         tgt = np.array(tgt, dtype=np.float32)   # (4, 2)
 
         track_windows.append(tw)
@@ -254,6 +265,7 @@ for sid, storm in df.groupby('SID'):
 track_windows = np.array(track_windows, dtype=np.float32)  # (N, 4, 6)
 patch_windows = np.array(patch_windows, dtype=np.float32)  # (N, 4, 4, 25, 25)
 targets       = np.array(targets,       dtype=np.float32)  # (N, 4, 2)
+wind_target_arr = np.array(wind_target_arr, dtype=np.float32)
 meta_df       = pd.DataFrame(meta)
 
 print(f"\nRaw shapes:")
@@ -302,9 +314,14 @@ print("  Saved: track_norm_stats.json")
 # STEP 6: SAVE
 # ============================================================
 print("\nSaving final dataset...")
-np.save("/kaggle/working/track_windows.npy", track_windows)
-np.save("/kaggle/working/patch_windows.npy", patch_windows)
-np.save("/kaggle/working/targets.npy",       targets)
+np.savez_compressed(
+    "/kaggle/working/dataset.npz",
+    track=track_windows,
+    patch=patch_windows,
+    target=targets,
+    wind_target=wind_target_arr
+)
+
 meta_df.to_csv("/kaggle/working/meta.csv", index=False)
 
 print("\n✅ Done. Saved files:")

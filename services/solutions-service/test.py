@@ -1,8 +1,3 @@
-# =========================
-# INSTALL FIRST (if needed)
-# pip install sentence-transformers python-dotenv requests
-# =========================
-
 import requests
 import os
 import json
@@ -10,9 +5,6 @@ import time
 from typing import Any, Dict
 from dotenv import load_dotenv
 
-# =========================
-# 1. LOAD API KEY
-# =========================
 load_dotenv()
 api_key = os.getenv("OPEN_ROUTER_KEY_HOCHIMINH")
 
@@ -22,17 +14,11 @@ headers = {
     "Content-Type": "application/json"
 }
 
-# =========================
-# 2. WEATHER INPUT
-# =========================
 weather = {
     "temperature": 2,
     "humidity": 100
 }
 
-# =========================
-# 3. LLM → GENERATE SOLUTIONS
-# =========================
 prompt = f"""
 In Ho Chi Minh City, Vietnam
 Temperature: {weather['temperature']}°C
@@ -65,9 +51,6 @@ except Exception as e:
     print(result)
     exit()
 
-# =========================
-# 3.5 LLM-AS-JUDGE (Optional Evaluation)
-# =========================
 USE_LLM_JUDGE = True  
 
 def extract_json_from_text(text: str) -> Any:
@@ -188,9 +171,6 @@ Return ONLY this JSON object (no extra text):
     print(f"LLM judge failed to return JSON")
     return None
 
-# =========================
-# 4. FEATURE ENGINEERING
-# =========================
 FEATURE_KEYWORDS = {
     "hydration": [
         "drink", "water", "hydrate", "fluid", "fluid replacement", "hydration"
@@ -259,10 +239,6 @@ def extract_features(solution):
     features["category"] = best_category
     return features
 
-
-# =========================
-# 5. FEATURE-BASED SCORING
-# =========================
 def score_by_features(features, temp):
     impact = 4
     if features["hydration"]:
@@ -326,10 +302,6 @@ def score_by_features(features, temp):
     }
     return scores
 
-
-# =========================
-# 6. MCDM SCORING
-# =========================
 def compute_score(s):
     cost_adj = 10 - s["cost"]
 
@@ -350,10 +322,6 @@ def assign_priority(score):
         return "Medium"
     return "Low"
 
-
-# =========================
-# 7. FULL PIPELINE
-# =========================
 results = []
 
 for s in solutions:

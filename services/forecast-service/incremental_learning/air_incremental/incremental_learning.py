@@ -8,166 +8,37 @@ import warnings
 import os
 warnings.filterwarnings("ignore")
 
-SEQ_LEN    = 24
-PRED_LEN   = 168
-DATA_PATH  = "/kaggle/input/datasets/vvvann/aqi-data/vietnam_aqi_cleaned.csv"
-NEW_DATA_PATH = "/kaggle/input/datasets/vvvann/real-new-aqi-data/vietnam_air_quality_2025_2026_cleaned.csv"  
-MODEL_INPUT_PATH  = "/kaggle/input/datasets/vvvann/real-old-data/lightgbm_aqi_models.joblib"
-MERGED_DATA_PATH ="/kaggle/input/datasets/vvvann/real-old-data/val_test_merged.csv"
+# ═════════════════════════════════════════════════════════════════════════════
+# DATABASE CONFIGURATION
+# Reads from the same env vars your docker-compose sets.
+# ═════════════════════════════════════════════════════════════════════════════
+DB_HOST     = os.environ.get("DB_HOST",     "localhost")
+DB_PORT     = os.environ.get("DB_PORT",     "5432")
+DB_NAME     = os.environ.get("DB_NAME",     "forecast_db")
+DB_USER     = os.environ.get("DB_USER",     "forecast_user")
+DB_PASSWORD = os.environ.get("DB_PASSWORD", "forecast_password")
 
-MODEL_OUTPUT_PATH = "/kaggle/working/incremental_lightgbm_aqi_models.joblib"    
+# Table name — override with env var if needed
+AQI_TABLE = os.environ.get("AQI_TABLE", "air_quality_data")
+
+# ── File paths (model / checkpoint only — data now comes from DB) ─────────
+MODEL_INPUT_PATH  = os.environ.get("MODEL_INPUT_PATH",  "lightgbm_aqi_models.joblib")
+MODEL_OUTPUT_PATH = os.environ.get("MODEL_OUTPUT_PATH", "incremental_lightgbm_aqi_models.joblib")
+
+SEQ_LEN  = 24
+PRED_LEN = 168
+LAGS     = 72
 CANARY_N_SAMPLES = 200
 
-def compute_and_save_canaries(models: dict, train_df,X_train_base: np.ndarray, n_canaries:  int = 200,) -> dict:
-    # ── Select tail rows (same 80/20 cut as weather version) ─────────────────
-    cutoff_idx  = int(len(train_df) * 0.8)
-    tail_idx    = np.arange(cutoff_idx, len(train_df))
- 
-    # Cap at n_canaries  (take evenly-spaced rows so we cover the full tail)
-    if len(tail_idx) > n_canaries:
-        tail_idx = tail_idx[
-            np.linspace(0, len(tail_idx) - 1, n_canaries, dtype=int)
-        ]
- 
-    X_canary = X_train_base[tail_idx]                           # (n, F+1)
-
-    y_canary = np.stack(
-        [train_df[f"target_{h}"].iloc[tail_idx].values for h in range(1, PRED_LEN + 1)],
-        axis=1,
-    ).astype(np.float32)                                         # (n, PRED_LEN)
- 
-    # ── Predict with every horizon model ──────────────────────────────────────
-    pred_mat = np.stack(
-        [models[h].predict(X_canary) for h in range(1, PRED_LEN + 1)],
-        axis=1,
-    ).astype(np.float32)                                         # (n, PRED_LEN)
- 
-    # ── Compute MAE — ignore NaN targets (same as training masks) ─────────────
-    valid_mask     = ~np.isnan(y_canary)
-    avg_canary_loss = np.mean(np.abs(pred_mat[valid_mask] - y_canary[valid_mask]))
- 
-    n_actual = len(tail_idx)
-    print(f"  Canary loss recorded : {avg_canary_loss:.6f}  ({n_actual} samples)")
- 
-    return {
-        "samples": {
-            "X": X_canary,     # raw scaled+province_id matrix — ready to .predict()
-            "y": y_canary,     # true future AQI values across all horizons
-        },
-        "expected_loss":  float(avg_canary_loss),
-        "loss_tolerance": float(avg_canary_loss * 0.5),   # same ratio as weather ver.
-        "n_samples":      n_actual,
-    }
- 
- 
-def verify_training_cutoff(
-    model_path: str,
-    strict:     bool = True,
-) -> bool:
-    if not os.path.exists(model_path):
-        raise FileNotFoundError(f"Checkpoint not found: {model_path}")
- 
-    ckpt = joblib.load(model_path)
- 
-    proof = ckpt.get("canary_proof")
-    if proof is None:
-        msg = "No canary_proof found in checkpoint. Cannot verify training cutoff."
-        if strict:
-            raise RuntimeError(msg)
-        print(f"[WARN] {msg}")
-        return False
- 
-    last_ts   = ckpt.get("last_day_trained_until", "unknown")
-    expected  = proof["expected_loss"]
-    tolerance = proof["loss_tolerance"]
-    X_c       = proof["samples"]["X"]     # (n, F+1)
-    y_c       = proof["samples"]["y"]     # (n, PRED_LEN)
-    models    = ckpt["models"]            # {h: LGBMRegressor}
- 
-    pred_mat = np.stack(
-        [models[h].predict(X_c) for h in range(1, PRED_LEN + 1)],
-        axis=1,
-    ).astype(np.float32)                  # (n, PRED_LEN)
- 
-    valid_mask   = ~np.isnan(y_c)
-    actual_loss  = np.mean(np.abs(pred_mat[valid_mask] - y_c[valid_mask]))
- 
-    passed = actual_loss <= (expected + tolerance)
- 
-    print(f"\n[Canary Verification]  last_day_trained_until = {last_ts}")
-    print(f"  Expected loss : {expected:.6f}  (±{tolerance:.6f})")
-    print(f"  Actual loss   : {actual_loss:.6f}")
-    print(f"  Result        : {'✅ PASS' if passed else '❌ FAIL'}")
- 
-    if not passed:
-        msg = (
-            f"Canary verification FAILED. "
-            f"Model MAE {actual_loss:.4f} >> expected {expected:.4f}. "
-            f"last_day_trained_until={last_ts} may be incorrect or the "
-            f"checkpoint was overwritten by a mismatched model."
-        )
-        if strict:
-            raise RuntimeError(msg)
-        print(f"[WARN] {msg}")
- 
-    return passed
-
-LAGS = 72
-
-def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Full feature engineering pipeline. Input df must have 'province',
-    'timestamp', 'us_aqi', and the raw pollutant columns."""
-
-    def clean_part(part):
-        part = part.sort_values(["province", "timestamp"])
-        part = (part
-            .groupby("province", group_keys=False)
-            .apply(lambda g: g.interpolate(method="linear").ffill().bfill())
-        )
-        return part.reset_index(drop=True)
-
-    df = clean_part(df)
-
-    # Time features
-    df["hour"]       = df["timestamp"].dt.hour
-    df["dayofyear"]  = df["timestamp"].dt.dayofyear
-    df["dayofweek"]  = df["timestamp"].dt.dayofweek
-    df["is_weekend"] = (df["dayofweek"] >= 5).astype(int)
-    df["sin_hour"]   = np.sin(2 * np.pi * df["hour"] / 24)
-    df["cos_hour"]   = np.cos(2 * np.pi * df["hour"] / 24)
-    df["sin_doy"]    = np.sin(2 * np.pi * df["dayofyear"] / 365.25)
-    df["cos_doy"]    = np.cos(2 * np.pi * df["dayofyear"] / 365.25)
-    df["sin_dow"]    = np.sin(2 * np.pi * df["dayofweek"] / 7)
-    df["cos_dow"]    = np.cos(2 * np.pi * df["dayofweek"] / 7)
-
-    # Lags
-    for lag in range(1, LAGS + 1):
-        df[f"aqi_lag_{lag}"] = df.groupby("province")["us_aqi"].shift(lag)
-
-    # Rolling stats
-    for window in [3, 6, 12, 24, 48, 72]:
-        grp = df.groupby("province")["us_aqi"]
-        df[f"aqi_roll_mean_{window}"] = grp.transform(
-            lambda x: x.shift(1).rolling(window, min_periods=1).mean())
-        df[f"aqi_roll_std_{window}"]  = grp.transform(
-            lambda x: x.shift(1).rolling(window, min_periods=1).std().fillna(0))
-        df[f"aqi_roll_max_{window}"]  = grp.transform(
-            lambda x: x.shift(1).rolling(window, min_periods=1).max())
-        df[f"aqi_roll_min_{window}"]  = grp.transform(
-            lambda x: x.shift(1).rolling(window, min_periods=1).min())
-
-    # Diffs
-    df["aqi_diff_1"]  = df.groupby("province")["us_aqi"].diff(1)
-    df["aqi_diff_3"]  = df.groupby("province")["us_aqi"].diff(3)
-    df["aqi_diff_6"]  = df.groupby("province")["us_aqi"].diff(6)
-    df["aqi_diff_24"] = df.groupby("province")["us_aqi"].diff(24)
-
-    # Future targets
-    for h in range(1, PRED_LEN + 1):
-        df[f"target_{h}"] = df.groupby("province")["us_aqi"].shift(-h)
-
-    return df.dropna().reset_index(drop=True)
-
+# Columns the pipeline needs from the DB.
+# The air_quality_data table already uses "timestamp" and "province" so
+# no column renaming is needed (unlike the weather table).
+PIPELINE_COLUMNS = [
+    "timestamp", "province", "latitude", "longitude",
+    "us_aqi", "us_aqi_pm2_5", "us_aqi_pm10",
+    "us_aqi_nitrogen_dioxide", "us_aqi_carbon_monoxide",
+    "us_aqi_ozone", "us_aqi_sulphur_dioxide",
+]
 
 FEATURES = [
     "latitude", "longitude",
@@ -187,11 +58,307 @@ FEATURES = [
 
 TARGET = "us_aqi"
 
-def save_checkpoint(models, scaler, le, train_df, X_train_base, last_day_trained_until, raw_train_df, output_path=MODEL_OUTPUT_PATH):
-    canary = compute_and_save_canaries(models, train_df, X_train_base, n_canaries=CANARY_N_SAMPLES)
 
-    # Save the last LAGS+PRED_LEN raw rows per province so the next incremental
-    # run can compute lags without reloading the old CSV at all.
+# ═════════════════════════════════════════════════════════════════════════════
+# DATABASE HELPERS
+# ═════════════════════════════════════════════════════════════════════════════
+
+def get_db_engine():
+    """
+    Build a SQLAlchemy engine from DB_* environment variables.
+    Requires: pip install sqlalchemy psycopg2-binary
+    """
+    try:
+        from sqlalchemy import create_engine
+    except ImportError as e:
+        raise ImportError(
+            "sqlalchemy is required for DB access. "
+            "Install with: pip install sqlalchemy psycopg2-binary"
+        ) from e
+
+    url = (
+        f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}"
+        f"@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    )
+    return create_engine(url, pool_pre_ping=True)
+
+
+def load_aqi_from_db(
+    after_ts=None,
+    up_to_ts=None,
+    provinces=None,
+    table: str = AQI_TABLE,
+) -> pd.DataFrame:
+    """
+    Load AQI rows from PostgreSQL and return a DataFrame ready for the pipeline.
+
+    The air_quality_data table already uses 'timestamp' and 'province' so no
+    column renaming is needed.
+
+    Parameters
+    ----------
+    after_ts  : timestamp-like, optional
+        Return only rows with timestamp STRICTLY AFTER this value.
+        Pass `last_day_trained_until` to fetch only new data.
+    up_to_ts  : timestamp-like, optional
+        Return only rows with timestamp <= this value.
+    provinces : list[str], optional
+        Restrict to these province names.
+    table     : str
+        Table name (default: AQI_TABLE env-var or "air_quality_data").
+    """
+    from sqlalchemy import text
+
+    engine = get_db_engine()
+
+    conditions = []
+    params: dict = {}
+
+    if after_ts is not None:
+        conditions.append("timestamp > :after_ts")
+        params["after_ts"] = pd.Timestamp(after_ts)
+
+    if up_to_ts is not None:
+        conditions.append("timestamp <= :up_to_ts")
+        params["up_to_ts"] = pd.Timestamp(up_to_ts)
+
+    if provinces is not None and len(provinces) > 0:
+        conditions.append("province = ANY(:provinces)")
+        params["provinces"] = list(provinces)
+
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    # Select only the columns the pipeline needs — future extra columns in
+    # the table are ignored automatically.
+    cols  = ", ".join(PIPELINE_COLUMNS)
+    query = text(
+        f"SELECT {cols} FROM {table} {where} ORDER BY province, timestamp"
+    )
+
+    with engine.connect() as conn:
+        df = pd.read_sql(query, conn, params=params)
+
+    if df.empty:
+        return df
+
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
+    return df
+
+
+def load_context_from_db(
+    last_ts,
+    n_rows: int = LAGS + PRED_LEN,
+    table: str = AQI_TABLE,
+) -> pd.DataFrame:
+    """
+    Load the last `n_rows` rows per province that fall on or before `last_ts`.
+
+    Used as the lag context prefix when `context_tail` is missing from the
+    checkpoint.  A window function keeps the query efficient — only a small
+    slice of the table is transferred.
+
+    Parameters
+    ----------
+    last_ts : timestamp-like   Upper bound (inclusive).
+    n_rows  : int              Rows per province (default: LAGS + PRED_LEN = 240).
+    table   : str              Table name.
+    """
+    from sqlalchemy import text
+
+    engine = get_db_engine()
+    cols   = ", ".join(PIPELINE_COLUMNS)
+
+    query = text(f"""
+        SELECT {cols}
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY province
+                       ORDER BY timestamp DESC
+                   ) AS rn
+            FROM {table}
+            WHERE timestamp <= :last_ts
+        ) ranked
+        WHERE rn <= :n_rows
+        ORDER BY province, timestamp
+    """)
+
+    with engine.connect() as conn:
+        df = pd.read_sql(
+            query, conn,
+            params={"last_ts": pd.Timestamp(last_ts), "n_rows": n_rows}
+        )
+
+    if df.empty:
+        return df
+
+    df = df.drop(columns=["rn"], errors="ignore")
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
+    return df
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# CANARY / VERIFICATION  (unchanged)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def compute_and_save_canaries(
+    models: dict,
+    train_df,
+    X_train_base: np.ndarray,
+    n_canaries: int = 200,
+) -> dict:
+    cutoff_idx = int(len(train_df) * 0.8)
+    tail_idx   = np.arange(cutoff_idx, len(train_df))
+
+    if len(tail_idx) > n_canaries:
+        tail_idx = tail_idx[
+            np.linspace(0, len(tail_idx) - 1, n_canaries, dtype=int)
+        ]
+
+    X_canary = X_train_base[tail_idx]
+    y_canary = np.stack(
+        [train_df[f"target_{h}"].iloc[tail_idx].values for h in range(1, PRED_LEN + 1)],
+        axis=1,
+    ).astype(np.float32)
+
+    pred_mat = np.stack(
+        [models[h].predict(X_canary) for h in range(1, PRED_LEN + 1)],
+        axis=1,
+    ).astype(np.float32)
+
+    valid_mask      = ~np.isnan(y_canary)
+    avg_canary_loss = np.mean(np.abs(pred_mat[valid_mask] - y_canary[valid_mask]))
+    n_actual        = len(tail_idx)
+
+    print(f"  Canary loss recorded : {avg_canary_loss:.6f}  ({n_actual} samples)")
+
+    return {
+        "samples": {"X": X_canary, "y": y_canary},
+        "expected_loss":  float(avg_canary_loss),
+        "loss_tolerance": float(avg_canary_loss * 0.5),
+        "n_samples":      n_actual,
+    }
+
+
+def verify_training_cutoff(model_path: str, strict: bool = True) -> bool:
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Checkpoint not found: {model_path}")
+
+    ckpt = joblib.load(model_path)
+
+    proof = ckpt.get("canary_proof")
+    if proof is None:
+        msg = "No canary_proof found in checkpoint. Cannot verify training cutoff."
+        if strict:
+            raise RuntimeError(msg)
+        print(f"[WARN] {msg}")
+        return False
+
+    last_ts   = ckpt.get("last_day_trained_until", "unknown")
+    expected  = proof["expected_loss"]
+    tolerance = proof["loss_tolerance"]
+    X_c       = proof["samples"]["X"]
+    y_c       = proof["samples"]["y"]
+    models    = ckpt["models"]
+
+    pred_mat = np.stack(
+        [models[h].predict(X_c) for h in range(1, PRED_LEN + 1)],
+        axis=1,
+    ).astype(np.float32)
+
+    valid_mask  = ~np.isnan(y_c)
+    actual_loss = np.mean(np.abs(pred_mat[valid_mask] - y_c[valid_mask]))
+    passed      = actual_loss <= (expected + tolerance)
+
+    print(f"\n[Canary Verification]  last_day_trained_until = {last_ts}")
+    print(f"  Expected loss : {expected:.6f}  (±{tolerance:.6f})")
+    print(f"  Actual loss   : {actual_loss:.6f}")
+    print(f"  Result        : {'✅ PASS' if passed else '❌ FAIL'}")
+
+    if not passed:
+        msg = (
+            f"Canary verification FAILED. "
+            f"Model MAE {actual_loss:.4f} >> expected {expected:.4f}. "
+            f"last_day_trained_until={last_ts} may be incorrect or the "
+            f"checkpoint was overwritten by a mismatched model."
+        )
+        if strict:
+            raise RuntimeError(msg)
+        print(f"[WARN] {msg}")
+
+    return passed
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# FEATURE ENGINEERING  (unchanged)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Full feature engineering pipeline. Input df must have 'province',
+    'timestamp', 'us_aqi', and the raw pollutant columns."""
+
+    def clean_part(part):
+        part = part.sort_values(["province", "timestamp"])
+        part = (part
+            .groupby("province", group_keys=False)
+            .apply(lambda g: g.interpolate(method="linear").ffill().bfill())
+        )
+        return part.reset_index(drop=True)
+
+    df = clean_part(df)
+
+    df["hour"]       = df["timestamp"].dt.hour
+    df["dayofyear"]  = df["timestamp"].dt.dayofyear
+    df["dayofweek"]  = df["timestamp"].dt.dayofweek
+    df["is_weekend"] = (df["dayofweek"] >= 5).astype(int)
+    df["sin_hour"]   = np.sin(2 * np.pi * df["hour"] / 24)
+    df["cos_hour"]   = np.cos(2 * np.pi * df["hour"] / 24)
+    df["sin_doy"]    = np.sin(2 * np.pi * df["dayofyear"] / 365.25)
+    df["cos_doy"]    = np.cos(2 * np.pi * df["dayofyear"] / 365.25)
+    df["sin_dow"]    = np.sin(2 * np.pi * df["dayofweek"] / 7)
+    df["cos_dow"]    = np.cos(2 * np.pi * df["dayofweek"] / 7)
+
+    for lag in range(1, LAGS + 1):
+        df[f"aqi_lag_{lag}"] = df.groupby("province")["us_aqi"].shift(lag)
+
+    for window in [3, 6, 12, 24, 48, 72]:
+        grp = df.groupby("province")["us_aqi"]
+        df[f"aqi_roll_mean_{window}"] = grp.transform(
+            lambda x: x.shift(1).rolling(window, min_periods=1).mean())
+        df[f"aqi_roll_std_{window}"]  = grp.transform(
+            lambda x: x.shift(1).rolling(window, min_periods=1).std().fillna(0))
+        df[f"aqi_roll_max_{window}"]  = grp.transform(
+            lambda x: x.shift(1).rolling(window, min_periods=1).max())
+        df[f"aqi_roll_min_{window}"]  = grp.transform(
+            lambda x: x.shift(1).rolling(window, min_periods=1).min())
+
+    df["aqi_diff_1"]  = df.groupby("province")["us_aqi"].diff(1)
+    df["aqi_diff_3"]  = df.groupby("province")["us_aqi"].diff(3)
+    df["aqi_diff_6"]  = df.groupby("province")["us_aqi"].diff(6)
+    df["aqi_diff_24"] = df.groupby("province")["us_aqi"].diff(24)
+
+    for h in range(1, PRED_LEN + 1):
+        df[f"target_{h}"] = df.groupby("province")["us_aqi"].shift(-h)
+
+    return df.dropna().reset_index(drop=True)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# CHECKPOINT HELPERS  (unchanged)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def save_checkpoint(
+    models, scaler, le, train_df, X_train_base,
+    last_day_trained_until, raw_train_df,
+    output_path=MODEL_OUTPUT_PATH,
+):
+    canary = compute_and_save_canaries(
+        models, train_df, X_train_base, n_canaries=CANARY_N_SAMPLES
+    )
+
+    # Save lag context so the next incremental run needs no extra DB query
     context_tail = (
         raw_train_df
         .groupby("province", group_keys=False)
@@ -199,29 +366,27 @@ def save_checkpoint(models, scaler, le, train_df, X_train_base, last_day_trained
     ).reset_index(drop=True)
 
     joblib.dump({
-        "models":        models,
-        "scaler":        scaler,
-        "label_encoder": le,
-        "features":      FEATURES,
-        "target":        TARGET,
-        "seq_len":       SEQ_LEN,
-        "pred_len":      PRED_LEN,
+        "models":                 models,
+        "scaler":                 scaler,
+        "label_encoder":          le,
+        "features":               FEATURES,
+        "target":                 TARGET,
+        "seq_len":                SEQ_LEN,
+        "pred_len":               PRED_LEN,
         "last_day_trained_until": last_day_trained_until,
-        "canary_proof":  canary,
-        "context_tail":  context_tail,   # ← lag context for next incremental run
+        "canary_proof":           canary,
+        "context_tail":           context_tail,
     }, output_path)
 
     print(f"✅ Checkpoint saved → {output_path}")
     print(f"   last_day_trained_until : {last_day_trained_until}")
     print(f"   canary rows            : {canary['n_samples']}")
 
+
 def load_checkpoint(path=MODEL_INPUT_PATH, run_canary=True):
-    """
-    Loads the checkpoint and optionally verifies the canary proof.
-    Returns the dict or raises on canary failure.
-    """
+    """Loads the checkpoint and optionally verifies the canary proof."""
     if not os.path.exists(path):
-        return None                    # first run — no checkpoint yet
+        return None
 
     ckpt = joblib.load(path)
     print(f"📦 Checkpoint loaded from {path}")
@@ -233,12 +398,15 @@ def load_checkpoint(path=MODEL_INPUT_PATH, run_canary=True):
     return ckpt
 
 
-# ── Horizon buckets for grouped reporting ──────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# EVALUATION  (unchanged)
+# ═════════════════════════════════════════════════════════════════════════════
+
 HORIZON_BUCKETS = [
-    ("1–24h   (Day 1)",   1,   24),
-    ("25–48h  (Day 2)",  25,   48),
-    ("49–72h  (Day 3)",  49,   72),
-    ("73–120h (Days 4–5)", 73, 120),
+    ("1–24h   (Day 1)",      1,   24),
+    ("25–48h  (Day 2)",     25,   48),
+    ("49–72h  (Day 3)",     49,   72),
+    ("73–120h (Days 4–5)",  73,  120),
     ("121–168h (Days 6–7)", 121, 168),
 ]
 
@@ -250,29 +418,13 @@ def evaluate_predictions(
     le: LabelEncoder,
     n_sample_rows: int = 10,
 ) -> dict:
-    """
-    Full evaluation of model predictions vs ground truth on the test set.
-
-    Prints:
-      1. Overall MAE
-      2. Per-horizon-bucket MAE  (Day 1 / Day 2 / … / Days 6-7)
-      3. Per-province MAE        (sorted worst → best)
-      4. Sample prediction table (first n_sample_rows rows, horizon 1 & 24)
-
-    Returns a dict with arrays:
-      {
-        "per_horizon_mae": np.ndarray (PRED_LEN,),
-        "overall_mae":     float,
-      }
-    """
     print("\n" + "=" * 60)
     print("  EVALUATION — Predictions vs Ground Truth")
     print("=" * 60)
 
-    # ── 1. Collect predictions for every horizon ───────────────────────────────
-    per_horizon_preds = {}   # h -> 1-D array of predictions
-    per_horizon_true  = {}   # h -> 1-D array of ground truth
-    per_horizon_idx   = {}   # h -> row indices that were valid (not NaN)
+    per_horizon_preds = {}
+    per_horizon_true  = {}
+    per_horizon_idx   = {}
 
     for h in tqdm(range(1, PRED_LEN + 1), desc="  Evaluating horizons"):
         y_h   = test_df[f"target_{h}"].values
@@ -282,19 +434,16 @@ def evaluate_predictions(
         per_horizon_true[h]  = y_h[mask]
         per_horizon_idx[h]   = np.where(mask)[0]
 
-    # ── 2. Overall MAE ─────────────────────────────────────────────────────────
-    all_preds = np.concatenate(list(per_horizon_preds.values()))
-    all_true  = np.concatenate(list(per_horizon_true.values()))
+    all_preds   = np.concatenate(list(per_horizon_preds.values()))
+    all_true    = np.concatenate(list(per_horizon_true.values()))
     overall_mae = float(np.mean(np.abs(all_preds - all_true)))
     print(f"\n  Overall Test MAE : {overall_mae:.4f}")
 
-    # ── 3. Per-horizon MAE array ───────────────────────────────────────────────
     per_horizon_mae = np.array([
         float(np.mean(np.abs(per_horizon_preds[h] - per_horizon_true[h])))
         for h in range(1, PRED_LEN + 1)
     ])
 
-    # ── 4. Horizon-bucket summary ──────────────────────────────────────────────
     print("\n  MAE by Forecast Horizon:")
     print(f"  {'Bucket':<26}  {'MAE':>8}  {'vs Overall':>12}")
     print("  " + "-" * 50)
@@ -304,11 +453,10 @@ def evaluate_predictions(
         sign  = "+" if delta >= 0 else ""
         print(f"  {label:<26}  {bucket_mae:>8.4f}  {sign}{delta:>+10.4f}")
 
-    # ── 5. Per-province MAE ────────────────────────────────────────────────────
-    province_col = test_df["province_id"].values
-    province_names = le.classes_
+    province_col    = test_df["province_id"].values
+    province_names  = le.classes_
+    province_errors = {}
 
-    province_errors = {}   # province_name -> list of |pred - true|
     for h in range(1, PRED_LEN + 1):
         valid_idx = per_horizon_idx[h]
         abs_err   = np.abs(per_horizon_preds[h] - per_horizon_true[h])
@@ -317,7 +465,7 @@ def evaluate_predictions(
             pname = province_names[pid]
             province_errors.setdefault(pname, []).append(err)
 
-    prov_mae = {p: float(np.mean(errs)) for p, errs in province_errors.items()}
+    prov_mae    = {p: float(np.mean(errs)) for p, errs in province_errors.items()}
     prov_sorted = sorted(prov_mae.items(), key=lambda x: x[1], reverse=True)
 
     print(f"\n  MAE by Province (worst → best):")
@@ -327,16 +475,14 @@ def evaluate_predictions(
         marker = " ⚠️" if pmae > overall_mae * 1.3 else ""
         print(f"  {pname:<25}  {pmae:>8.4f}{marker}")
 
-    # ── 6. Sample prediction table (horizon 1 and horizon 24) ─────────────────
     print(f"\n  Sample predictions vs ground truth  (first {n_sample_rows} test rows):")
     print(f"  {'Row':>4}  {'Province':<20}  {'Timestamp':<20}  "
           f"{'Pred h+1':>9}  {'True h+1':>9}  {'Err h+1':>8}  "
           f"{'Pred h+24':>10}  {'True h+24':>10}  {'Err h+24':>9}")
     print("  " + "-" * 110)
 
-    # Find rows that are valid for both h=1 and h=24
-    mask_h1  = ~np.isnan(test_df["target_1"].values)
-    mask_h24 = ~np.isnan(test_df["target_24"].values)
+    mask_h1    = ~np.isnan(test_df["target_1"].values)
+    mask_h24   = ~np.isnan(test_df["target_24"].values)
     valid_both = np.where(mask_h1 & mask_h24)[0]
     sample_idx = valid_both[:n_sample_rows]
 
@@ -346,23 +492,21 @@ def evaluate_predictions(
     true_h24  = test_df["target_24"].values[sample_idx]
 
     for i, row_i in enumerate(sample_idx):
-        row    = test_df.iloc[row_i]
-        pname  = province_names[int(row["province_id"])]
-        ts     = str(row["timestamp"])[:19]
-        p1, t1 = preds_h1[i],  true_h1[i]
-        p24,t24= preds_h24[i], true_h24[i]
+        row   = test_df.iloc[row_i]
+        pname = province_names[int(row["province_id"])]
+        ts    = str(row["timestamp"])[:19]
+        p1, t1   = preds_h1[i],  true_h1[i]
+        p24, t24 = preds_h24[i], true_h24[i]
         print(f"  {i+1:>4}  {pname:<20}  {ts:<20}  "
               f"{p1:>9.2f}  {t1:>9.2f}  {abs(p1-t1):>8.2f}  "
               f"{p24:>10.2f}  {t24:>10.2f}  {abs(p24-t24):>9.2f}")
 
-    # ── 7. Error distribution summary ─────────────────────────────────────────
     print("\n  Error Distribution (all horizons):")
     abs_all = np.abs(all_preds - all_true)
     for pct in [25, 50, 75, 90, 95]:
         print(f"    P{pct:2d} : {np.percentile(abs_all, pct):.4f}")
     print(f"    Mean : {overall_mae:.4f}")
     print(f"    Std  : {np.std(abs_all):.4f}")
-
     print("=" * 60)
 
     return {
@@ -372,84 +516,88 @@ def evaluate_predictions(
     }
 
 
-def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_PATH, model_path: str = MODEL_INPUT_PATH, 
-                      output_path: str = MODEL_OUTPUT_PATH,final_fit: bool = False):
-    ckpt = load_checkpoint(model_path)  
+# ═════════════════════════════════════════════════════════════════════════════
+# INCREMENTAL TRAINING  — data now loaded from DB instead of CSV
+# ═════════════════════════════════════════════════════════════════════════════
+
+def incremental_train(
+    model_path:  str  = MODEL_INPUT_PATH,
+    output_path: str  = MODEL_OUTPUT_PATH,
+    final_fit:   bool = False,
+    table:       str  = AQI_TABLE,
+):
+    """
+    Runs one incremental training cycle:
+        load checkpoint → query new rows from DB → fine-tune → save.
+
+    `last_day_trained_until` stored in the checkpoint determines automatically
+    which rows are "new" — no CSV file paths needed.
+
+    Parameters
+    ----------
+    model_path  : path to the existing checkpoint (.joblib); None = first run.
+    output_path : where to save the updated checkpoint.
+    final_fit   : if True, train on 100 % of new data (no test holdout).
+    table       : DB table name (default: AQI_TABLE env-var).
+    """
+    ckpt         = load_checkpoint(model_path)
     is_first_run = ckpt is None
 
     if is_first_run:
-        print("No checkpoint found — running full initial training on merged data.")
+        print("No checkpoint found — running full initial training.")
         last_cutoff = pd.Timestamp.min
     else:
         last_cutoff = ckpt["last_day_trained_until"]
         print(f"Incremental run — training on data after {last_cutoff}")
 
-    # ── Load data ──────────────────────────────────────────────────────────────
-    if is_first_run or new_data_path is None:
-        print(f"Loading data from: {data_path}")
-        raw = pd.read_csv(data_path)
-        raw["timestamp"] = pd.to_datetime(raw["timestamp"])
-        raw = raw.sort_values(["province", "timestamp"]).reset_index(drop=True)
-        
-        if not is_first_run:
-            buffer_start = last_cutoff - pd.Timedelta(hours=LAGS + PRED_LEN)
-            raw = raw[raw["timestamp"] >= buffer_start].copy()
-            new_df = raw[raw["timestamp"] > last_cutoff].copy()
-            context_df = raw[raw["timestamp"] <= last_cutoff].copy()
-        else:
-            new_df = raw.copy()
-            context_df = pd.DataFrame()
-    else:
-        print(f"Loading NEW data from: {new_data_path}")
-        new_df = pd.read_csv(new_data_path)
-        new_df["timestamp"] = pd.to_datetime(new_df["timestamp"])
-        new_df = new_df.sort_values(["province", "timestamp"]).reset_index(drop=True)
-        
-        if len(new_df) == 0:
-            print("⚠️  No new data found. Skipping update.")
-            return ckpt
-        
-        print(f"  New rows: {len(new_df):,} (from {new_df['timestamp'].min()} to {new_df['timestamp'].max()})")
-        
-        if "context_tail" in ckpt:
-            print("Loading lag context from checkpoint (no old CSV needed).")
-            context_df = ckpt["context_tail"].copy()
-        else:
-            print(f"[WARN] context_tail missing in checkpoint — falling back to: {data_path}")
-            df_old = pd.read_csv(data_path)
-            df_old["timestamp"] = pd.to_datetime(df_old["timestamp"])
-            df_old = df_old.sort_values(["province", "timestamp"]).reset_index(drop=True)
-            context_df = (
-                df_old[df_old["timestamp"] <= last_cutoff]
-                .groupby("province", group_keys=False)
-                .apply(lambda g: g.sort_values("timestamp").tail(LAGS + PRED_LEN))
-            ).copy()
+    # ── 1. Load new data from DB ───────────────────────────────────────────
+    print(f"Querying new AQI data from DB ({DB_HOST}/{DB_NAME}) …")
+    new_df = load_aqi_from_db(after_ts=last_cutoff, table=table)
 
-    # Combine context + new data for feature engineering
+    if new_df.empty:
+        print("⚠️  No new data found in DB. Skipping update.")
+        return ckpt
+
+    print(f"  New rows: {len(new_df):,}  "
+          f"({new_df['timestamp'].min()} → {new_df['timestamp'].max()})")
+
+    # ── 2. Load lag context ────────────────────────────────────────────────
+    # Priority: (a) context_tail saved in checkpoint — fastest, zero DB cost.
+    #           (b) query DB for last LAGS+PRED_LEN rows per province.
+    if is_first_run:
+        context_df = pd.DataFrame()
+    elif "context_tail" in ckpt:
+        print("Using lag context from checkpoint (no extra DB query needed).")
+        context_df = ckpt["context_tail"].copy()
+    else:
+        print("context_tail missing in checkpoint — querying DB for context rows …")
+        context_df = load_context_from_db(
+            last_ts=last_cutoff, n_rows=LAGS + PRED_LEN, table=table
+        )
+        print(f"  Context rows loaded: {len(context_df):,}")
+
+    # ── 3. Combine, engineer features ─────────────────────────────────────
     if len(context_df) > 0:
         combined_df = pd.concat([context_df, new_df], ignore_index=True)
         combined_df = combined_df.sort_values(["province", "timestamp"]).reset_index(drop=True)
     else:
         combined_df = new_df.copy()
 
-    # ── Feature engineering ────────────────────────────────────────────────────
     df = engineer_features(combined_df)
 
-    # Keep only truly new data for training (after feature engineering)
+    # Keep only truly new rows for training
     if not is_first_run:
         df = df[df["timestamp"] > last_cutoff].copy()
 
+    # ── 4. Encode provinces ───────────────────────────────────────────────
     if is_first_run:
-        le = LabelEncoder()
+        le     = LabelEncoder()
         scaler = StandardScaler()
-    else:
-        le = ckpt["label_encoder"]
-        scaler = ckpt["scaler"]
-
-    # Handle provinces
-    if is_first_run:
         df["province_id"] = le.fit_transform(df["province"])
     else:
+        le     = ckpt["label_encoder"]
+        scaler = ckpt["scaler"]
+
         unknown = set(df["province"].unique()) - set(le.classes_)
         if unknown:
             print(f"[WARN] Unknown provinces dropped: {unknown}")
@@ -457,9 +605,10 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
         if len(df) == 0:
             print("⚠️  No valid provinces found. Skipping update.")
             return ckpt
+
         df["province_id"] = le.transform(df["province"])
 
-    # ── Train/Val/Test split ───────────────────────────────────────────────────
+    # ── 5. Train / Val / Test split ────────────────────────────────────────
     if is_first_run:
         split_val  = "2025-09-01"
         split_test = "2025-11-01"
@@ -475,8 +624,8 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
             cut_val   = max(int(n * 0.85), cut_train + 1)
 
             train_sub = sub.iloc[:cut_train]
-            val_sub   = sub.iloc[max(0, cut_train - LAGS): cut_val]   # context overlap for lags
-            test_sub  = sub.iloc[max(0, cut_val - LAGS):]             # context overlap for lags
+            val_sub   = sub.iloc[max(0, cut_train - LAGS): cut_val]
+            test_sub  = sub.iloc[max(0, cut_val - LAGS):]
 
             train_parts.append(train_sub)
             if len(val_sub) > 0:
@@ -489,9 +638,9 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
         test_df  = pd.concat(test_parts).reset_index(drop=True)  if test_parts else pd.DataFrame()
 
     if final_fit:
-        train_df = df.copy()       # train on everything
-        val_df   = df.copy()       # early stopping still needs val — reuse train
-        test_df  = pd.DataFrame()  # no test set
+        train_df = df.copy()
+        val_df   = df.copy()
+        test_df  = pd.DataFrame()
         print("  [final_fit] Training on 100% of new data (no test holdout).")
 
     if len(train_df) == 0:
@@ -502,6 +651,7 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
     print(f"   Val rows      : {len(val_df):,}")
     print(f"   Test rows     : {len(test_df):,}")
 
+    # ── 6. Scale features ─────────────────────────────────────────────────
     if is_first_run:
         X_train_scaled = scaler.fit_transform(train_df[FEATURES])
     else:
@@ -510,11 +660,12 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
     X_val_scaled  = scaler.transform(val_df[FEATURES])
     X_test_scaled = scaler.transform(test_df[FEATURES])
 
-    X_train_base = np.column_stack([X_train_scaled, train_df["province_id"].values])
-    X_val_base   = np.column_stack([X_val_scaled,   val_df["province_id"].values])
-    X_test_base  = np.column_stack([X_test_scaled,  test_df["province_id"].values])
+    X_train_base    = np.column_stack([X_train_scaled, train_df["province_id"].values])
+    X_val_base      = np.column_stack([X_val_scaled,   val_df["province_id"].values])
+    X_test_base     = np.column_stack([X_test_scaled,  test_df["province_id"].values])
     CAT_FEATURE_IDX = X_train_base.shape[1] - 1
 
+    # ── 7. Train all horizon models ────────────────────────────────────────
     existing_models = {} if is_first_run else ckpt["models"]
     models = {}
 
@@ -522,26 +673,26 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
           f"— {PRED_LEN} horizons...")
 
     for h in range(1, PRED_LEN + 1):
-        y_tr = train_df[f"target_{h}"].values
-        y_va = val_df[f"target_{h}"].values
+        y_tr    = train_df[f"target_{h}"].values
+        y_va    = val_df[f"target_{h}"].values
         mask_tr = ~np.isnan(y_tr)
         mask_va = ~np.isnan(y_va)
 
         model_h = lgb.LGBMRegressor(
-            objective       = "mae",
-            n_estimators    = 3000 if is_first_run else 500,
-            learning_rate   = 0.02,
-            num_leaves      = 127,
-            max_depth       = 8,
-            min_child_samples=20,
-            subsample       = 0.8,
-            subsample_freq  = 1,
-            colsample_bytree= 0.7,
-            reg_alpha       = 0.1,
-            reg_lambda      = 0.1,
-            n_jobs          = -1,
-            random_state    = 42,
-            verbose         = -1,
+            objective        = "mae",
+            n_estimators     = 3000 if is_first_run else 500,
+            learning_rate    = 0.02,
+            num_leaves       = 127,
+            max_depth        = 8,
+            min_child_samples= 20,
+            subsample        = 0.8,
+            subsample_freq   = 1,
+            colsample_bytree = 0.7,
+            reg_alpha        = 0.1,
+            reg_lambda       = 0.1,
+            n_jobs           = -1,
+            random_state     = 42,
+            verbose          = -1,
         )
 
         fit_kwargs = dict(
@@ -564,8 +715,8 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
                   f"{h:3d}/{PRED_LEN}")
 
     new_last_day = (
-        new_df["timestamp"].max() if not is_first_run 
-        else train_df["timestamp"].max()               
+        new_df["timestamp"].max() if not is_first_run
+        else train_df["timestamp"].max()
     )
     print(f"\n✅ All horizons done. New last_day_trained_until = {new_last_day}")
 
@@ -580,57 +731,96 @@ def incremental_train(data_path: str = DATA_PATH, new_data_path: str = NEW_DATA_
         output_path            = output_path,
     )
 
-    # ── Full evaluation on the held-out test set ───────────────────────────────
     if len(test_df) > 0:
-        eval_results = evaluate_predictions(
-            models      = models,
-            test_df     = test_df,
-            X_test_base = X_test_base,
-            le          = le,
-            n_sample_rows = 10,
+        evaluate_predictions(
+            models       = models,
+            test_df      = test_df,
+            X_test_base  = X_test_base,
+            le           = le,
+            n_sample_rows= 10,
         )
     else:
         print("⚠️  Test set is empty — skipping evaluation.")
 
     return models
 
-def forecast(province_name, latest_df, ckpt):
+
+# ═════════════════════════════════════════════════════════════════════════════
+# FORECAST  — now loads latest rows from DB instead of CSV
+# ═════════════════════════════════════════════════════════════════════════════
+
+def forecast(province_name: str, ckpt: dict, table: str = AQI_TABLE):
+    """
+    Print a short AQI forecast for a given province using the latest DB rows.
+
+    Parameters
+    ----------
+    province_name : str   e.g. "HoChiMinh"
+    ckpt          : loaded checkpoint dict
+    table         : DB table name
+    """
     le, scaler, models = ckpt["label_encoder"], ckpt["scaler"], ckpt["models"]
-    pid  = le.transform([province_name])[0]
-    hist = latest_df[latest_df["province"] == province_name].sort_values("timestamp").tail(1)
-    if hist.empty:
-        print(f"No data found for {province_name}")
+
+    if province_name not in le.classes_:
+        print(f"⚠️  Province '{province_name}' not in label encoder. Skipping.")
         return None
 
+    pid = le.transform([province_name])[0]
+
+    # Fetch enough rows to compute all lag features for this province
+    print(f"  Querying latest rows for '{province_name}' from DB …")
+    raw = load_aqi_from_db(provinces=[province_name], table=table)
+
+    if raw.empty or len(raw) < LAGS + 1:
+        print(f"  Not enough DB rows for '{province_name}' "
+              f"(need {LAGS + 1}, got {len(raw)}). Skipping.")
+        return None
+
+    df_fe = engineer_features(raw)
+    df_fe = df_fe[df_fe["province"] == province_name]
+
+    if df_fe.empty:
+        print(f"  No rows left after feature engineering for '{province_name}'.")
+        return None
+
+    hist        = df_fe.sort_values("timestamp").tail(1)
     base_scaled = scaler.transform(hist[FEATURES].values)
     base_row    = np.column_stack([base_scaled, [[pid]]])
-    preds = [models[h].predict(base_row)[0] for h in range(1, ckpt["pred_len"] + 1)]
+    preds       = [models[h].predict(base_row)[0] for h in range(1, ckpt["pred_len"] + 1)]
 
     print(f"\n--- {province_name} Forecast (next {ckpt['pred_len']}h) ---")
-    print(f"  First 6h : {[round(p,1) for p in preds[:6]]}")
+    print(f"  First 6h : {[round(p, 1) for p in preds[:6]]}")
     print(f"  24h      : {round(preds[23], 1)}")
     print(f"  48h      : {round(preds[47], 1)}")
     print(f"  72h      : {round(preds[71], 1)}")
     return preds
 
-if __name__ == "__main__":
 
-    models = incremental_train(data_path=DATA_PATH, new_data_path=MERGED_DATA_PATH, model_path=MODEL_INPUT_PATH, output_path=MODEL_OUTPUT_PATH,final_fit=False)
-    
-    models = incremental_train(data_path=DATA_PATH, new_data_path=NEW_DATA_PATH, model_path=MODEL_OUTPUT_PATH, output_path=MODEL_OUTPUT_PATH,final_fit=False)
-    
-    # After training, load the freshly saved checkpoint from working dir for verification/forecast
-    saved_path = MODEL_OUTPUT_PATH if os.path.exists(MODEL_OUTPUT_PATH) else MODEL_INPUT_PATH
-    ckpt = load_checkpoint(path=saved_path, run_canary=True)
+# ═════════════════════════════════════════════════════════════════════════════
+# ENTRY POINT
+# ═════════════════════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    # First incremental pass (or full initial training if no checkpoint exists)
+    models = incremental_train(
+        model_path  = MODEL_INPUT_PATH,
+        output_path = MODEL_OUTPUT_PATH,
+        final_fit   = False,
+    )
+
+    # Second pass on the freshest data
+    models = incremental_train(
+        model_path  = MODEL_OUTPUT_PATH,
+        output_path = MODEL_OUTPUT_PATH,
+        final_fit   = False,
+    )
+
+    # Load and verify checkpoint
+    ckpt = load_checkpoint(path=MODEL_OUTPUT_PATH, run_canary=True)
     if ckpt is None:
         print("No checkpoint loaded.")
         exit(1)
-    
-    # For forecasting, use the new data if available, else use original data
-    forecast_data_path = NEW_DATA_PATH if os.path.exists(NEW_DATA_PATH) else DATA_PATH
-    raw = pd.read_csv(forecast_data_path)
-    raw["timestamp"] = pd.to_datetime(raw["timestamp"])
-    df_fe = engineer_features(raw)
-    
+
+    # Forecast — latest data is loaded from DB inside forecast()
     for p in ["HoChiMinh", "HaNoi", "DaNang"]:
-        forecast(p, df_fe, ckpt)
+        forecast(p, ckpt)

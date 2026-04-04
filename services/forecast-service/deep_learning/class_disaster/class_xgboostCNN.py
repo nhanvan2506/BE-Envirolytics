@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
-from xgboost import XGBRegressor
+from xgboost import XGBRegressor, XGBClassifier
 from sklearn.model_selection import train_test_split
 import matplotlib.pyplot as plt
 import warnings
@@ -51,6 +51,7 @@ class StormDataset(Dataset):
         self.patch = data['patch'].astype(np.float32)   # (N, 4, 4, 25, 25)
         self.y     = data['target'].astype(np.float32)  # (N, 4, 4) [Δlat, Δlon, lat, lon]
         self.target = self.y                             # alias for convenience
+        self.wind = data['wind_target'].astype(np.float32) 
 
         assert len(self.track) == len(self.patch) == len(self.y), \
             "Mismatch between track/patch/target lengths!"
@@ -263,6 +264,7 @@ def extract_features(dataset: StormDataset,
     """
     cnn.eval()
     X_all, y_all, anchor_all = [], [], []
+    wind_all = []
 
     with torch.no_grad():
         for i in indices:
@@ -281,10 +283,12 @@ def extract_features(dataset: StormDataset,
 
             X_all.append(np.concatenate([track_flat, cnn_feat]))   # (56,)
             y_all.append(y.numpy()[:, :2])                         # (4, 2) Δlat/Δlon only
+            wind_all.append(dataset.wind[i])
 
     return (np.array(X_all,      dtype=np.float32),   # (N, 56)
             np.array(y_all,      dtype=np.float32),   # (N, 4, 2)
-            np.array(anchor_all, dtype=np.float32))   # (N, 2)
+            np.array(anchor_all, dtype=np.float32),
+            np.array(wind_all, dtype=np.float32))   # (N, 2)
 
 
 # ============================================================
@@ -347,6 +351,79 @@ def train_xgboost(X_train, y_train, X_val, y_val):
     print("XGBoost training done.")
     return models   # list of 4 tuples
 
+# ============================================================
+# 9.5  TYPHOON ONSET PREDICTION
+# ============================================================
+TYPHOON_KT = 64   # knots — sustained wind threshold
+
+def train_typhoon_classifiers(X_train, wind_train, X_val, wind_val):
+    """
+    One XGBClassifier per future step predicting P(wind >= 64 kt).
+    wind_train/val : (N, FUTURE_STEPS) un-normalized knots.
+    """
+    classifiers = []
+    print("\n--- Training Typhoon Onset Classifiers ---")
+    for step in range(FUTURE_STEPS):
+        hours  = (step + 1) * 6
+        labels     = (wind_train[:, step] >= TYPHOON_KT).astype(int)
+        val_labels = (wind_val[:,   step] >= TYPHOON_KT).astype(int)
+        pos = labels.sum()
+        print(f"  +{hours}h: {pos}/{len(labels)} typhoon samples "
+              f"({100*pos/len(labels):.1f}%)")
+
+        clf = XGBClassifier(
+            n_estimators          = 300,
+            max_depth             = 5,
+            learning_rate         = 0.05,
+            subsample             = 0.8,
+            colsample_bytree      = 0.8,
+            scale_pos_weight      = max(1, (len(labels) - pos) / max(pos, 1)),
+            eval_metric           = 'logloss',
+            early_stopping_rounds = 20,
+            random_state          = 42,
+        )
+        clf.fit(X_train, labels,
+                eval_set=[(X_val, val_labels)], verbose=False)
+        classifiers.append(clf)
+
+    print("Typhoon classifier training done.")
+    return classifiers   # list of FUTURE_STEPS classifiers
+
+
+def predict_typhoon_onset(X, classifiers):
+    """
+    Returns probs : (N, FUTURE_STEPS)  — P(typhoon onset) per horizon.
+    """
+    return np.stack(
+        [clf.predict_proba(X)[:, 1] for clf in classifiers], axis=1
+    )  # (N, FUTURE_STEPS)
+
+
+def print_typhoon_forecast(probs_single, current_wind_kt=None):
+    """
+    Pretty-print onset probability for a single sample.
+    probs_single : (FUTURE_STEPS,)
+    """
+    print("\n  ── Typhoon Onset Probability ──────────────────────")
+    if current_wind_kt is not None:
+        tag = "🌀 TYPHOON" if current_wind_kt >= TYPHOON_KT else f"{current_wind_kt:.0f} kt"
+        print(f"  {'Now':<9}  {'—':>8}   Current: {tag}")
+    print(f"  {'Horizon':<9}  {'Prob':>8}   Assessment")
+    print("  " + "─" * 44)
+    first_onset = None
+    for step, prob in enumerate(probs_single):
+        hours  = (step + 1) * 6
+        assess = ("🌀 HIGH" if prob >= 0.60
+                  else "⚠️  MOD" if prob >= 0.35
+                  else "✅ LOW")
+        bar = "█" * int(prob * 15)
+        print(f"  +{hours}h     {prob:>8.1%}   {assess}  {bar}")
+        if first_onset is None and prob >= 0.60:
+            first_onset = hours
+    if first_onset:
+        print(f"\n  ⚡ First high-probability onset window: +{first_onset}h")
+    else:
+        print("\n  No high-probability onset window within forecast horizon.")
 
 # ============================================================
 # 9. EVALUATION
@@ -373,7 +450,7 @@ def evaluate(models, X_test, y_test, anchors_test,
 
     all_errors = []
     for step, (model_lat, model_lon) in enumerate(models):
-        hours = (step + 1) * 6
+        hours = (step + 1) * 1
 
         dlat_pred = model_lat.predict(X_test)   # (N,) predicted delta at this step
         dlon_pred = model_lon.predict(X_test)   # (N,)
@@ -414,6 +491,106 @@ def evaluate(models, X_test, y_test, anchors_test,
 
     return all_errors
 
+# ============================================================
+# 9.6  ROUTE COMPARISON PLOT
+# ============================================================
+def plot_route_comparison(models, X_test, y_test, anchors_test,
+                          lat_mean, lat_std, lon_mean, lon_std,
+                          typhoon_probs=None,
+                          n_samples=6,
+                          save_path="route_comparison.png"):
+    """
+    Plots n_samples panels, each with:
+      ★  Last-known anchor position
+      ─  Ground-truth future route  (blue solid)
+      -- Predicted future route     (red dashed)
+      :  Error line between matched steps (gray dotted)
+      Annotations: horizon label + distance error (+ typhoon prob if provided)
+
+    typhoon_probs : (N, FUTURE_STEPS) from predict_typhoon_onset(), optional.
+    """
+    anchor_lat = anchors_test[:, 0] * lat_std + lat_mean   # (N,)
+    anchor_lon = anchors_test[:, 1] * lon_std + lon_mean   # (N,)
+
+    sample_idx = np.linspace(0, len(X_test) - 1, n_samples, dtype=int)
+    ncols = 3
+    nrows = int(np.ceil(n_samples / ncols))
+
+    fig, axes = plt.subplots(nrows, ncols,
+                             figsize=(6 * ncols, 5 * nrows),
+                             constrained_layout=True)
+    axes = np.array(axes).flatten()
+
+    for plot_i, si in enumerate(sample_idx):
+        ax = axes[plot_i]
+        alat, alon = anchor_lat[si], anchor_lon[si]
+
+        # ── Build predicted route ─────────────────────────────────────
+        pred_lats, pred_lons = [alat], [alon]
+        cur_lat, cur_lon = alat, alon
+        for m_lat, m_lon in models:
+            dlat = m_lat.predict(X_test[[si]])[0]
+            dlon = m_lon.predict(X_test[[si]])[0]
+            cur_lat += dlat;  cur_lon += dlon
+            pred_lats.append(cur_lat)
+            pred_lons.append(cur_lon)
+
+        # ── Build ground-truth route ──────────────────────────────────
+        real_lats = [alat] + [alat + y_test[si, :s+1, 0].sum()
+                               for s in range(FUTURE_STEPS)]
+        real_lons = [alon] + [alon + y_test[si, :s+1, 1].sum()
+                               for s in range(FUTURE_STEPS)]
+
+        # ── Draw tracks ───────────────────────────────────────────────
+        ax.plot(real_lons, real_lats, 'b-',  lw=2.0, label='Ground Truth', zorder=3)
+        ax.plot(pred_lons, pred_lats, 'r--', lw=2.0, label='Predicted',    zorder=3)
+        ax.scatter([alon], [alat], s=120, c='black', marker='*',
+                   zorder=6, label='Last Known')
+
+        # ── Step markers, error lines, annotations ────────────────────
+        for step in range(FUTURE_STEPS):
+            hours = (step + 1) * 6
+            plat, plon = pred_lats[step+1], pred_lons[step+1]
+            rlat, rlon = real_lats[step+1], real_lons[step+1]
+            err_km = haversine(rlat, rlon, plat, plon)
+
+            ax.scatter([plon], [plat], s=50, c='red',  edgecolors='darkred',  zorder=5)
+            ax.scatter([rlon], [rlat], s=50, c='blue', edgecolors='darkblue', zorder=5)
+            ax.plot([plon, rlon], [plat, rlat], color='gray', lw=0.9, ls=':', zorder=2)
+
+            ann = f"+{hours}h\n{err_km:.0f} km"
+            if typhoon_probs is not None:
+                prob = typhoon_probs[si, step]
+                icon = "🌀" if prob >= 0.60 else "⚠️" if prob >= 0.35 else "·"
+                ann += f"\n{prob:.0%}{icon}"
+
+            ax.annotate(ann, xy=(plon, plat), xytext=(5, 5),
+                        textcoords='offset points', fontsize=6.5,
+                        color='darkred', zorder=7)
+
+        # ── Axis formatting ───────────────────────────────────────────
+        pad = 1.5
+        all_lats = pred_lats + real_lats
+        all_lons = pred_lons + real_lons
+        ax.set_xlim(min(all_lons) - pad, max(all_lons) + pad)
+        ax.set_ylim(min(all_lats) - pad, max(all_lats) + pad)
+        ax.grid(True, lw=0.4, alpha=0.5)
+        ax.set_xlabel("Longitude °E", fontsize=8)
+        ax.set_ylabel("Latitude °N",  fontsize=8)
+        ax.set_title(f"Sample {si}  ({alat:.1f}°N, {alon:.1f}°E)", fontsize=9)
+        if plot_i == 0:
+            ax.legend(fontsize=7, loc='upper left')
+
+    for ax in axes[n_samples:]:
+        ax.set_visible(False)
+
+    fig.suptitle(
+        "Route Prediction vs Ground Truth\n"
+        "Blue solid = Ground Truth  |  Red dashed = Predicted  |  Gray dotted = Error",
+        fontsize=12)
+    plt.savefig(save_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"Saved: {save_path}")
 
 # ============================================================
 # 10. FORECAST (inference)
@@ -422,7 +599,7 @@ def forecast(track_window: np.ndarray,
              patch_window: np.ndarray,
              cnn: CNNEncoder,
              models,
-             norm_stats_path: str = "/kaggle/input/datasets/vvvann/disaster/track_norm_stats.json"):
+             norm_stats_path: str = "/kaggle/input/datasets/vvvann/real-disaster-data/track_norm_stats.json"):
     """
     Given the last 24h of data, predict the next 24h (4 positions).
 
@@ -448,7 +625,7 @@ def forecast(track_window: np.ndarray,
         track_norm[:, fi] = (track_norm[:, fi] - mean) / std
 
     # --- Normalize patches using era5_norm_stats.json ---
-    with open("/kaggle/input/datasets/vvvann/disaster/era5_norm_stats.json") as f:
+    with open("/kaggle/input/datasets/vvvann/real-disaster-data/era5_norm_stats.json") as f:
         era5_stats = json.load(f)
 
     ERA5_VARS = ['msl', 'sst', 'u10', 'v10']
@@ -490,7 +667,7 @@ if __name__ == "__main__":
 
     # --- 11.1 Load pre-built dataset from combine.py ---
     print("Loading dataset from combine.py outputs...")
-    dataset = StormDataset(dataset_path="/kaggle/input/datasets/vvvann/disaster/dataset.npz")
+    dataset = StormDataset(dataset_path="/kaggle/input/datasets/vvvann/real-disaster-data/dataset.npz")
     N = len(dataset)
 
     # --- 11.2 Split: 70% train / 15% val / 15% test ---
@@ -504,16 +681,18 @@ if __name__ == "__main__":
 
     # --- 11.4 Extract combined features for XGBoost ---
     print("\nExtracting features for XGBoost...")
-    X_train, y_train, anchors_train = extract_features(dataset, train_idx, cnn)
-    X_val,   y_val,   anchors_val   = extract_features(dataset, val_idx,   cnn)
-    X_test,  y_test,  anchors_test  = extract_features(dataset, test_idx,  cnn)
+    X_train, y_train, anchors_train, wind_train = extract_features(dataset, train_idx, cnn)
+    X_val,   y_val,   anchors_val,   wind_val   = extract_features(dataset, val_idx,   cnn)
+    X_test,  y_test,  anchors_test,  wind_test  = extract_features(dataset, test_idx,  cnn)
     print(f"  X_train {X_train.shape} | y_train {y_train.shape}")
 
     # --- 11.5 Train XGBoost (8 models: 4 steps × lat/lon) ---
     models = train_xgboost(X_train, y_train, X_val, y_val)
 
+    classifiers = train_typhoon_classifiers(X_train, wind_train, X_val, wind_val)
+
     # --- 11.6 Load norm stats needed for evaluate() and forecast display ---
-    DATA_DIR = "/kaggle/input/datasets/vvvann/disaster"
+    DATA_DIR = "/kaggle/input/datasets/vvvann/real-disaster-data"
     with open(f"{DATA_DIR}/track_norm_stats.json") as f:
         track_stats = json.load(f)
 
@@ -522,9 +701,19 @@ if __name__ == "__main__":
     lon_mean = track_stats['LON']['mean']
     lon_std  = track_stats['LON']['std']
 
+    typhoon_probs_test = predict_typhoon_onset(X_test, classifiers)
+
     # --- 11.7 Evaluate ---
     all_errors = evaluate(models, X_test, y_test, anchors_test,
                           lat_mean, lat_std, lon_mean, lon_std)
+    
+    plot_route_comparison(
+        models, X_test, y_test, anchors_test,
+        lat_mean, lat_std, lon_mean, lon_std,
+        typhoon_probs = typhoon_probs_test,   # pass None to hide probability labels
+        n_samples     = 6,
+        save_path     = "route_comparison.png",
+    )
 
     # --- 11.8 Example forecast ---
     print("\n--- Example forecast (24h ahead) ---")
@@ -577,3 +766,9 @@ if __name__ == "__main__":
 
         print(f"  +{hours:<4}h  {pred_lat:>9.3f}°N  {pred_lon:>9.3f}°E  "
               f"{real_lat:>9.3f}°N  {real_lon:>9.3f}°E  {err_km:>8.1f}km")
+        
+    print_typhoon_forecast(
+        probs_single    = typhoon_probs_test[0],
+        current_wind_kt = float(sample_track[-1, 2]) * track_stats['USA_WIND']['std']
+                          + track_stats['USA_WIND']['mean'],
+    )

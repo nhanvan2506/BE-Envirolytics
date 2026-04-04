@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import numpy as np
 import torch
@@ -9,22 +10,49 @@ import copy
 import random
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
-import os
 import warnings
 warnings.filterwarnings("ignore")
 
-DATA_PATH          = "/kaggle/input/datasets/vvvann/data-full-first/vietnam_weather_2024_2025_PERFECT.csv"
-MODEL_PATH         = "/kaggle/input/datasets/vvvann/final-model-incremental/gcn_st_lstm_rolling.pt"
-REPLAY_BUFFER_PATH = "/kaggle/input/datasets/vvvann/final-model-incremental/replay_buffer.pt"
-NEW_DATA_PATH      = "/kaggle/input/datasets/vvvann/incremental-data-cleaned/processed_clean.csv"  
+# ── Database configuration (read from environment variables) ─────────────────
+# These match the values in your docker-compose:
+#   DB_HOST=forecast-db, DB_PORT=5432, DB_NAME=forecast_db,
+#   DB_USER=forecast_user, DB_PASSWORD=forecast_password
+DB_HOST     = os.environ.get("DB_HOST",     "localhost")
+DB_PORT     = os.environ.get("DB_PORT",     "5432")
+DB_NAME     = os.environ.get("DB_NAME",     "forecast_db")
+DB_USER     = os.environ.get("DB_USER",     "forecast_user")
+DB_PASSWORD = os.environ.get("DB_PASSWORD", "forecast_password")
 
-RESULT_REPLAY_BUFFER_PATH = "/kaggle/working/replay_buffer.pt" 
-NEW_MODEL_PATH = "/kaggle/working/incremental_gcn_st_lstm_rolling.pt"
+# Table that holds the weather observations.
+# Override with WEATHER_TABLE env-var if your table is named differently.
+WEATHER_TABLE = os.environ.get("WEATHER_TABLE", "weather_data")
+
+# Maps actual DB column names → internal names used throughout the pipeline.
+# Only columns that differ from the internal names need to be listed here.
+DB_COLUMN_MAP = {
+    "city": "province",   # DB uses "city",  pipeline uses "province"
+    "time": "timestamp",  # DB uses "time",  pipeline uses "timestamp"
+}
+
+# The exact set of columns the model pipeline needs after renaming.
+# All other DB columns (wind_direction_*, wind_speed_100m, etc.) are dropped.
+PIPELINE_COLUMNS = [
+    "timestamp", "province",
+    "temperature_2m", "relative_humidity_2m", "dew_point_2m",
+    "surface_pressure", "cloud_cover_mid", "cloud_cover_high",
+    "wind_speed_10m", "wind_gusts_10m", "rain",
+]
+
+# ── File paths (only for model / replay buffer; data now comes from DB) ──────
+MODEL_PATH         = os.environ.get("MODEL_PATH",         "gcn_st_lstm_rolling.pt")
+REPLAY_BUFFER_PATH = os.environ.get("REPLAY_BUFFER_PATH", "replay_buffer.pt")
+NEW_MODEL_PATH     = os.environ.get("NEW_MODEL_PATH",     "incremental_gcn_st_lstm_rolling.pt")
+RESULT_REPLAY_BUFFER_PATH = os.environ.get("RESULT_REPLAY_BUFFER_PATH", "replay_buffer_updated.pt")
 
 DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
 SEQ_LEN      = 24
 PRED_LEN     = 168
-BATCH_SIZE   = 64     # smaller batch is fine for incremental
+BATCH_SIZE   = 64
 HIDDEN_DIM   = 96
 DROPOUT_RATE = 0.2
 
@@ -32,7 +60,157 @@ FEATURES = ["temperature_2m", "relative_humidity_2m", "dew_point_2m",
             "surface_pressure", "cloud_cover_mid", "cloud_cover_high", "wind_speed_10m",
             "wind_gusts_10m", "sin_hour", "cos_hour", "sin_doy", "cos_doy"]
 
-def verify_training_cutoff(model_path: str, device: str = DEVICE, 
+
+# ═════════════════════════════════════════════════════════════════════════════
+# DATABASE HELPERS
+# ═════════════════════════════════════════════════════════════════════════════
+
+def normalize_db_df(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Rename DB columns to the internal names expected by the rest of the pipeline,
+    then drop every column that the pipeline does not use.
+
+    DB schema  →  internal name
+    ----------    -------------
+    city       →  province
+    time       →  timestamp
+    (all other extra columns are silently dropped)
+    """
+    df = df.rename(columns=DB_COLUMN_MAP)
+    keep = [c for c in PIPELINE_COLUMNS if c in df.columns]
+    missing = [c for c in PIPELINE_COLUMNS if c not in df.columns]
+    if missing:
+        raise RuntimeError(
+            f"DB result is missing required columns after renaming: {missing}\n"
+            f"Available columns: {df.columns.tolist()}"
+        )
+    return df[keep]
+
+
+def get_db_engine():
+    """
+    Build a SQLAlchemy engine from the DB_* environment variables.
+    Requires: pip install sqlalchemy psycopg2-binary
+    """
+    try:
+        from sqlalchemy import create_engine
+    except ImportError as e:
+        raise ImportError(
+            "sqlalchemy is required for DB access. "
+            "Install it with: pip install sqlalchemy psycopg2-binary"
+        ) from e
+
+    url = (
+        f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}"
+        f"@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    )
+    return create_engine(url, pool_pre_ping=True)
+
+
+def load_weather_from_db(
+    after_ts=None,
+    up_to_ts=None,
+    provinces=None,
+    table: str = WEATHER_TABLE,
+) -> pd.DataFrame:
+    """
+    Load weather rows from PostgreSQL and return a DataFrame that mirrors
+    the original CSV schema (columns: timestamp, province, temperature_2m,
+    relative_humidity_2m, dew_point_2m, surface_pressure, cloud_cover_mid,
+    cloud_cover_high, wind_speed_10m, wind_gusts_10m, rain).
+
+    Parameters
+    ----------
+    after_ts   : timestamp-like, optional
+        Return only rows with timestamp STRICTLY AFTER this value.
+        Used to fetch "new" data since the last training run.
+    up_to_ts   : timestamp-like, optional
+        Return only rows with timestamp <= this value.
+        Used to load context / old data.
+    provinces  : list[str], optional
+        If given, restrict to these province names.
+    table      : str
+        Table name to query (default: WEATHER_TABLE).
+    """
+    from sqlalchemy import text
+
+    engine = get_db_engine()
+
+    conditions = []
+    params: dict = {}
+
+    if after_ts is not None:
+        conditions.append("time > :after_ts")          # DB column is "time"
+        params["after_ts"] = pd.Timestamp(after_ts)
+
+    if up_to_ts is not None:
+        conditions.append("time <= :up_to_ts")         # DB column is "time"
+        params["up_to_ts"] = pd.Timestamp(up_to_ts)
+
+    if provinces is not None and len(provinces) > 0:
+        conditions.append("city = ANY(:provinces)")    # DB column is "city"
+        params["provinces"] = list(provinces)
+
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    query = text(f"SELECT * FROM {table} {where} ORDER BY city, time")
+
+    with engine.connect() as conn:
+        df = pd.read_sql(query, conn, params=params)
+
+    if df.empty:
+        return df
+
+    df = normalize_db_df(df)                           # city→province, time→timestamp, drop extras
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
+    return df
+
+
+def load_context_from_db(last_ts, seq_len: int = SEQ_LEN, table: str = WEATHER_TABLE) -> pd.DataFrame:
+    """
+    Load the last `seq_len` rows per province that fall on or before `last_ts`.
+    These rows are used as the context prefix when the new data starts exactly
+    at last_ts + 1 step.
+    """
+    from sqlalchemy import text
+
+    engine = get_db_engine()
+
+    # Fetch per-city tail using a window function — avoids pulling the
+    # entire historical table into Python memory.
+    query = text(f"""
+        SELECT *
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY city          -- DB column is "city"
+                       ORDER BY time DESC         -- DB column is "time"
+                   ) AS rn
+            FROM {table}
+            WHERE time <= :last_ts               -- DB column is "time"
+        ) ranked
+        WHERE rn <= :seq_len
+        ORDER BY city, time                      -- DB columns
+    """)
+
+    with engine.connect() as conn:
+        df = pd.read_sql(query, conn, params={"last_ts": pd.Timestamp(last_ts), "seq_len": seq_len})
+
+    if df.empty:
+        return df
+
+    df = df.drop(columns=["rn"], errors="ignore")
+    df = normalize_db_df(df)                           # city→province, time→timestamp, drop extras
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
+    return df
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# CANARY / VERIFICATION
+# ═════════════════════════════════════════════════════════════════════════════
+
+def verify_training_cutoff(model_path: str, device: str = DEVICE,
                             strict: bool = True) -> bool:
     ckpt = torch.load(model_path, map_location=device, weights_only=False)
 
@@ -49,7 +227,6 @@ def verify_training_cutoff(model_path: str, device: str = DEVICE,
     tolerance  = proof["loss_tolerance"]
     samples    = proof["samples"]
 
-    # Rebuild the model
     features   = ckpt["features"]
     A_norm     = ckpt["A_norm"].to(device)
     num_provs  = ckpt.get("num_provinces")
@@ -102,74 +279,79 @@ def verify_training_cutoff(model_path: str, device: str = DEVICE,
 
     return passed
 
-def compute_and_save_canaries(model, train_df, features,device, n_canaries=200):
-        model.eval()
-        mae_fn = nn.L1Loss(reduction="sum")   # ← sum, not mean, so we control weighting
-        bce_fn = nn.BCEWithLogitsLoss(reduction="sum")
-        ce_fn  = nn.CrossEntropyLoss(reduction="sum")
 
-        cutoff_idx = int(len(train_df) * 0.8)
-        tail_df    = train_df.iloc[cutoff_idx:].copy()
-        canary_ds  = WeatherDataset(tail_df, features)
-        if len(canary_ds) == 0:
-            return None
+def compute_and_save_canaries(model, train_df, features, device, n_canaries=200):
+    model.eval()
+    mae_fn = nn.L1Loss(reduction="sum")
+    bce_fn = nn.BCEWithLogitsLoss(reduction="sum")
+    ce_fn  = nn.CrossEntropyLoss(reduction="sum")
 
-        canary_loader = DataLoader(canary_ds, batch_size=64, shuffle=False)
+    cutoff_idx = int(len(train_df) * 0.8)
+    tail_df    = train_df.iloc[cutoff_idx:].copy()
+    canary_ds  = WeatherDataset(tail_df, features)
+    if len(canary_ds) == 0:
+        return None
 
-        canary_samples    = []
-        total_loss        = 0.0
-        total_samples     = 0          # ← track actual sample count, not batch count
+    canary_loader = DataLoader(canary_ds, batch_size=64, shuffle=False)
 
-        with torch.no_grad():
-            for x, yt, yr, yc, pid in canary_loader:
-                if len(canary_samples) >= n_canaries:
-                    break
+    canary_samples = []
+    total_loss     = 0.0
+    total_samples  = 0
 
-                x, yt, yr, yc, pid = (
-                    x.to(device), yt.to(device), yr.to(device),
-                    yc.to(device), pid.to(device)
+    with torch.no_grad():
+        for x, yt, yr, yc, pid in canary_loader:
+            if len(canary_samples) >= n_canaries:
+                break
+            x, yt, yr, yc, pid = (
+                x.to(device), yt.to(device), yr.to(device),
+                yc.to(device), pid.to(device)
+            )
+            B = x.size(0)
+            pt, pr, pc, pa = model(x, pid)
+            loss = (
+                mae_fn(pt, yt)
+                + 0.1 * bce_fn(pr, (yc > 0).float())
+                + 0.3 * ce_fn(pc.reshape(-1, 3), yc.reshape(-1))
+                + 0.1 * mae_fn(pa, yr)
+            ) / (B * PRED_LEN)
+            total_loss    += loss.item() * B
+            total_samples += B
+            for i in range(B):
+                canary_samples.append(
+                    (x[i].cpu(), yt[i].cpu(), yr[i].cpu(),
+                     yc[i].cpu(), pid[i].cpu())
                 )
-                B = x.size(0)   # actual batch size
 
-                pt, pr, pc, pa = model(x, pid)
+    avg_canary_loss = total_loss / total_samples
 
-                # With reduction="sum", divide by B*PRED_LEN to get per-step loss
-                loss = (
-                    mae_fn(pt, yt)
-                    + 0.1 * bce_fn(pr, (yc > 0).float())
-                    + 0.3 * ce_fn(pc.reshape(-1, 3), yc.reshape(-1))
-                    + 0.1 * mae_fn(pa, yr)
-                ) / (B * PRED_LEN)        # ← normalize to per-sample-per-step
+    print(f"  Canary loss recorded: {avg_canary_loss:.6f}  "
+          f"({min(len(canary_samples), n_canaries)} samples)")
 
-                total_loss    += loss.item() * B   # weight by actual batch size
-                total_samples += B
+    return {
+        "samples":        canary_samples[:n_canaries],
+        "expected_loss":  avg_canary_loss,
+        "loss_tolerance": avg_canary_loss * 0.5,
+        "n_samples":      min(len(canary_samples), n_canaries),
+    }
 
-                for i in range(B):
-                    canary_samples.append(
-                        (x[i].cpu(), yt[i].cpu(), yr[i].cpu(), 
-                        yc[i].cpu(), pid[i].cpu())
-                    )
 
-        avg_canary_loss = total_loss / total_samples   # ← true weighted average
+# ═════════════════════════════════════════════════════════════════════════════
+# HYPERPARAMETERS
+# ═════════════════════════════════════════════════════════════════════════════
 
-        print(f"  Canary loss recorded: {avg_canary_loss:.6f}  "
-            f"({min(len(canary_samples), n_canaries)} samples)")
-
-        return {
-            "samples":       canary_samples[:n_canaries],
-            "expected_loss": avg_canary_loss,
-            "loss_tolerance": avg_canary_loss * 0.5,
-            "n_samples":     min(len(canary_samples), n_canaries),
-        }
-
-INC_LR           = 1e-5    # much lower than full-training LR (3e-4)
+INC_LR           = 1e-5
 INC_EPOCHS       = 15
 INC_PATIENCE     = 5
-EWC_LAMBDA       = 200     # weight of EWC penalty; higher = more conservative
-REPLAY_MIX_RATIO = 0.5     # fraction of each mixed batch drawn from replay buffer
-REPLAY_BUDGET    = 10_000  # max replay samples used per incremental run
-REPLAY_BUFFER_SIZE = 200_000  # hard cap on stored buffer (FIFO eviction)
-MIN_NEW_SAMPLES  = 100     # skip update if fewer new samples than this
+EWC_LAMBDA       = 200
+REPLAY_MIX_RATIO = 0.5
+REPLAY_BUDGET    = 10_000
+REPLAY_BUFFER_SIZE = 200_000
+MIN_NEW_SAMPLES  = 100
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# DATASET / MODEL CLASSES  (unchanged from original)
+# ═════════════════════════════════════════════════════════════════════════════
 
 class WeatherDataset(Dataset):
     def __init__(self, df, features, stride=1):
@@ -223,9 +405,9 @@ class EncoderAttentionPool(nn.Module):
         super().__init__()
         self.v = nn.Linear(hidden_dim, 1, bias=False)
 
-    def forward(self, enc_out):                        # (B, T, H)
-        alpha = torch.softmax(self.v(enc_out), dim=1)  # (B, T, 1)
-        return (alpha * enc_out).sum(dim=1)             # (B, H)
+    def forward(self, enc_out):
+        alpha = torch.softmax(self.v(enc_out), dim=1)
+        return (alpha * enc_out).sum(dim=1)
 
 
 class GCN_ST_LSTM(nn.Module):
@@ -271,10 +453,8 @@ class GCN_ST_LSTM(nn.Module):
         B, T, F = x.shape
         emb = self.prov_emb(pid).unsqueeze(1).repeat(1, T, 1)
 
-        # Full-graph GCN
         if not hasattr(self, "A_norm"):
             raise RuntimeError("A_norm not registered. Pass A_norm to __init__.")
-        # num_nodes = self.A_norm.shape[0]
         node_feat = torch.zeros(self.num_nodes, F, device=x.device)
         counts    = torch.zeros(self.num_nodes, 1, device=x.device)
         node_feat.index_add_(0, pid, x[:, -1, :])
@@ -289,7 +469,7 @@ class GCN_ST_LSTM(nn.Module):
         enc_out = self.enc_ln(enc_out)
         enc_out = self.dropout(enc_out)
 
-        context  = self.attn_pool(enc_out)                               # (B, H)
+        context  = self.attn_pool(enc_out)
         pos_ids  = torch.arange(self.pred_len, device=x.device)
         pos_emb  = self.future_pos_emb(pos_ids).unsqueeze(0).expand(B, -1, -1)
         ctx_exp  = context.unsqueeze(1).expand(-1, self.pred_len, -1)
@@ -307,7 +487,6 @@ class GCN_ST_LSTM(nn.Module):
 
 
 class ReplayDataset(Dataset):
-    """Wraps a list of (x, yt, yr, yc, pid) tensors from the replay buffer."""
     def __init__(self, samples):
         self.samples = samples
 
@@ -315,22 +494,13 @@ class ReplayDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, idx):
-        return self.samples[idx]   # already tensors
+        return self.samples[idx]
 
 
 class EWC:
-    """
-    Computes a per-parameter importance score (Fisher diagonal) on a small
-    sample of old data and adds a quadratic penalty to prevent the weights
-    from drifting too far from the pre-update values.
-
-    Loss term added to each training step:
-        ewc_lambda * Σ_i  F_i * (θ_i − θ*_i)²
-    """
     def __init__(self, model: nn.Module, dataloader: DataLoader,
                  device: str, n_batches: int = 50):
         self.device = device
-        # Snapshot of current (old) parameter values
         self.old_params = {
             n: p.clone().detach()
             for n, p in model.named_parameters() if p.requires_grad
@@ -355,7 +525,6 @@ class EWC:
             )
             model.zero_grad()
             pt, pr, pc, pa = model(x, pid)
-            # Use the full task loss as the Fisher signal so all heads are covered
             loss = (mae_loss(pt, yt)
                     + 0.1 * nn.BCEWithLogitsLoss()(pr, (yc > 0).float())
                     + 0.3 * nn.CrossEntropyLoss()(pc.reshape(-1, 3), yc.reshape(-1))
@@ -370,17 +539,19 @@ class EWC:
             fisher[n] /= max(count, 1)
 
         model.train(was_training)
-        
         return fisher
 
     def penalty(self, model: nn.Module) -> torch.Tensor:
-        """Returns the EWC regularisation term (scalar)."""
         loss = torch.tensor(0.0, device=self.device)
         for n, p in model.named_parameters():
             if p.requires_grad and n in self.fisher:
                 loss = loss + (self.fisher[n] * (p - self.old_params[n]).pow(2)).sum()
         return loss
 
+
+# ═════════════════════════════════════════════════════════════════════════════
+# FEATURE ENGINEERING / SCALING  (unchanged from original)
+# ═════════════════════════════════════════════════════════════════════════════
 
 def add_time_features(d: pd.DataFrame) -> pd.DataFrame:
     """Adds cyclic hour/doy features and rain_class — same logic as full training."""
@@ -391,7 +562,6 @@ def add_time_features(d: pd.DataFrame) -> pd.DataFrame:
     d["cos_hour"] = np.cos(2 * np.pi * d["hour"] / 24)
     d["sin_doy"]  = np.sin(2 * np.pi * d["doy"] / 365.25)
     d["cos_doy"]  = np.cos(2 * np.pi * d["doy"] / 365.25)
-    # Fixed threshold (not exact == 0) to avoid float precision issues
     d["rain_class"] = d["rain"].apply(
         lambda x: 0 if x < 1e-6 else (1 if x < 5 else 2)
     )
@@ -399,10 +569,6 @@ def add_time_features(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def scale_new_data(df: pd.DataFrame, scalers: dict, features: list) -> pd.DataFrame:
-    """
-    Apply existing per-province scalers to new data WITHOUT refitting.
-    Provinces absent from scalers are dropped with a warning.
-    """
     scaled_parts = []
     skipped = []
     for pid, sub in df.groupby("province_id"):
@@ -425,18 +591,12 @@ def make_mixed_loader(new_dataset: WeatherDataset,
                       replay_samples: list,
                       batch_size: int,
                       replay_mix_ratio: float) -> DataLoader:
-    """
-    Builds a single shuffled DataLoader that interleaves new samples and
-    replay samples according to `replay_mix_ratio`.
-
-    replay_mix_ratio = 0.5 means ~50 % of every batch comes from old data.
-    """
     n_new    = len(new_dataset)
     n_replay = int(n_new * replay_mix_ratio / (1 - replay_mix_ratio + 1e-9))
     n_replay = min(n_replay, len(replay_samples))
 
     if n_replay > 0:
-        sampled = random.sample(replay_samples, n_replay)
+        sampled  = random.sample(replay_samples, n_replay)
         combined = torch.utils.data.ConcatDataset(
             [new_dataset, ReplayDataset(sampled)]
         )
@@ -445,6 +605,7 @@ def make_mixed_loader(new_dataset: WeatherDataset,
 
     return DataLoader(combined, batch_size=batch_size, shuffle=True, drop_last=False)
 
+
 def task_loss(pt, pr, pc, pa, yt, yr, yc,
               mae_fn, bce_fn, ce_fn) -> torch.Tensor:
     return (mae_fn(pt, yt)
@@ -452,29 +613,30 @@ def task_loss(pt, pr, pc, pa, yt, yr, yc,
             + 0.3 * ce_fn(pc.reshape(-1, 3), yc.reshape(-1))
             + 0.1 * mae_fn(pa, yr))
 
+
 RAIN_CLASS_LABELS = ["No Rain", "Light Rain", "Heavy Rain"]
- 
- 
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# EVALUATION  — now loads from DB instead of CSV
+# ═════════════════════════════════════════════════════════════════════════════
+
 def evaluation(province_name: str,
-               data_path: str = NEW_DATA_PATH,
-               model_path: str = NEW_MODEL_PATH):
+               model_path: str = NEW_MODEL_PATH,
+               table: str = WEATHER_TABLE):
     """
     Evaluate the incremental model on the latest available window for a given
-    province, then plot Ground Truth vs Prediction for:
-      - Temperature (°C)
-      - Rain Amount (mm)
-      - Rain Class (0 = No Rain, 1 = Light, 2 = Heavy)
- 
+    province, then plot Ground Truth vs Prediction.
+
     Parameters
     ----------
     province_name : str
-        Exact province name as stored in the CSV (e.g. "HaNoi").
-    data_path     : str
-        Path to the full historical CSV (used to build the input sequence).
+        Exact province name as stored in the DB (e.g. "HaNoi").
     model_path    : str
         Path to the saved model checkpoint (.pt file).
+    table         : str
+        DB table to query (default: WEATHER_TABLE).
     """
- 
     # ── 1. Load checkpoint ────────────────────────────────────────────────
     print(f"\n[Evaluation] Province: {province_name}")
     ckpt       = torch.load(model_path, map_location=DEVICE, weights_only=False)
@@ -487,12 +649,12 @@ def evaluation(province_name: str,
         "hidden_dim",
         ckpt["model_state"]["enc_ln.weight"].shape[0]
     )
- 
+
     model = GCN_ST_LSTM(len(features), hidden_dim, num_provs,
                         PRED_LEN, DROPOUT_RATE, A_norm=A_norm).to(DEVICE)
     model.load_state_dict(ckpt["model_state"])
     model.eval()
- 
+
     # ── 2. Validate province ──────────────────────────────────────────────
     if province_name not in le.classes_:
         raise ValueError(
@@ -500,77 +662,74 @@ def evaluation(province_name: str,
             f"Available provinces: {sorted(le.classes_.tolist())}"
         )
     pid_int = int(le.transform([province_name])[0])
- 
-    # ── 3. Load & prepare data ────────────────────────────────────────────
-    df = pd.read_csv(data_path)
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
-    df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
- 
+
+    # ── 3. Load & prepare data from DB ───────────────────────────────────
+    # Only fetch rows for this single province to keep the query lightweight.
+    print(f"  Loading data for '{province_name}' from DB ({DB_HOST}/{DB_NAME}) …")
+    df = load_weather_from_db(provinces=[province_name], table=table)
+
+    if df.empty:
+        raise ValueError(f"No rows returned from DB for province '{province_name}'.")
+
     prov_df = df[df["province"] == province_name].copy()
     if len(prov_df) < SEQ_LEN + PRED_LEN:
         raise ValueError(
             f"Not enough rows for '{province_name}': "
             f"need {SEQ_LEN + PRED_LEN}, got {len(prov_df)}."
         )
- 
+
     prov_df = add_time_features(prov_df)
     prov_df["province_id"] = pid_int
- 
-    # Scale using the saved scaler for this province
+
     if pid_int not in scalers:
         raise KeyError(f"No scaler found for province_id={pid_int} ({province_name}).")
     prov_df[features] = scalers[pid_int].transform(prov_df[features])
- 
-    # Take the very last valid window
+
     start_idx = len(prov_df) - SEQ_LEN - PRED_LEN
     x_np  = prov_df[features].values[start_idx : start_idx + SEQ_LEN].astype(np.float32)
     gt_t  = prov_df["temperature_2m"].values[start_idx + SEQ_LEN : start_idx + SEQ_LEN + PRED_LEN]
     gt_r  = prov_df["rain"].values[start_idx + SEQ_LEN : start_idx + SEQ_LEN + PRED_LEN]
     gt_rc = prov_df["rain_class"].values[start_idx + SEQ_LEN : start_idx + SEQ_LEN + PRED_LEN]
- 
-    # Timestamps for the prediction horizon
+
     pred_timestamps = prov_df["timestamp"].values[
         start_idx + SEQ_LEN : start_idx + SEQ_LEN + PRED_LEN
     ]
- 
+
     # ── 4. Inference ──────────────────────────────────────────────────────
-    x_tensor   = torch.from_numpy(x_np).unsqueeze(0).to(DEVICE)          # (1, T, F)
-    pid_tensor = torch.tensor([pid_int], dtype=torch.long).to(DEVICE)    # (1,)
- 
+    x_tensor   = torch.from_numpy(x_np).unsqueeze(0).to(DEVICE)
+    pid_tensor = torch.tensor([pid_int], dtype=torch.long).to(DEVICE)
+
     with torch.no_grad():
         pt, pr, pc, pa = model(x_tensor, pid_tensor)
- 
-    pred_t  = pt.squeeze(0).cpu().numpy()                          # (PRED_LEN,)
-    pred_rp = torch.sigmoid(pr).squeeze(0).cpu().numpy()           # (PRED_LEN,) rain probability [0,1]
-    pred_rc = pc.squeeze(0).argmax(dim=-1).cpu().numpy()           # (PRED_LEN,)
- 
-    # Inverse-scale temperature and rain amount back to original units
-    # The scaler was fitted on `features`; temperature_2m is features[0], rain is NOT
-    # in FEATURES — it was used as a label. We only inverse-transform temperature.
+
+    pred_t  = pt.squeeze(0).cpu().numpy()
+    pred_rp = torch.sigmoid(pr).squeeze(0).cpu().numpy()
+    pred_rc = pc.squeeze(0).argmax(dim=-1).cpu().numpy()
+
     temp_idx = features.index("temperature_2m")
     scaler   = scalers[pid_int]
- 
+
     dummy_gt = np.zeros((PRED_LEN, len(features)), dtype=np.float32)
     dummy_pr = np.zeros((PRED_LEN, len(features)), dtype=np.float32)
     dummy_gt[:, temp_idx] = gt_t
     dummy_pr[:, temp_idx] = pred_t
- 
+
     gt_t_orig   = scaler.inverse_transform(dummy_gt)[:, temp_idx]
     pred_t_orig = scaler.inverse_transform(dummy_pr)[:, temp_idx]
- 
+
     # ── 5. Metrics ────────────────────────────────────────────────────────
     mae_t  = np.mean(np.abs(pred_t_orig - gt_t_orig))
-    gt_rain_binary = (gt_rc > 0).astype(np.float32)   # 1 if any rain, 0 if dry
-    brier  = np.mean((pred_rp - gt_rain_binary) ** 2)  # Brier score (lower = better)
+    gt_rain_binary = (gt_rc > 0).astype(np.float32)
+    brier  = np.mean((pred_rp - gt_rain_binary) ** 2)
     acc_rc = np.mean(pred_rc == gt_rc) * 100
- 
+
     print(f"  Temperature MAE    : {mae_t:.3f} °C")
     print(f"  Rain Prob Brier    : {brier:.4f}")
     print(f"  Rain Class Acc     : {acc_rc:.1f} %")
- 
+
     # ── 6. Plot ───────────────────────────────────────────────────────────
-    hours = np.arange(PRED_LEN)                 # x-axis: step index (hours)
- 
+    hours = np.arange(PRED_LEN)
+
     fig = plt.figure(figsize=(16, 12))
     fig.suptitle(
         f"Ground Truth vs Prediction  —  {province_name}\n"
@@ -579,19 +738,16 @@ def evaluation(province_name: str,
         fontsize=13, fontweight="bold"
     )
     gs = gridspec.GridSpec(3, 1, hspace=0.45)
- 
-    # ── Temperature ──
+
     ax1 = fig.add_subplot(gs[0])
     ax1.plot(hours, gt_t_orig,   label="Ground Truth", color="steelblue",  linewidth=1.8)
-    ax1.plot(hours, pred_t_orig, label="Prediction",   color="tomato",     linewidth=1.8,
-             linestyle="--")
+    ax1.plot(hours, pred_t_orig, label="Prediction",   color="tomato",     linewidth=1.8, linestyle="--")
     ax1.fill_between(hours, gt_t_orig, pred_t_orig, alpha=0.12, color="orange")
     ax1.set_title(f"Temperature  (MAE = {mae_t:.2f} °C)", fontsize=11)
     ax1.set_ylabel("°C")
     ax1.legend(loc="upper right", fontsize=9)
     ax1.grid(True, linestyle=":", alpha=0.6)
- 
-    # ── Rain Probability ──
+
     ax2 = fig.add_subplot(gs[1])
     ax2.plot(hours, pred_rp,        label="Predicted Probability", color="tomato",    linewidth=1.8, linestyle="--")
     ax2.fill_between(hours, 0, pred_rp, alpha=0.15, color="tomato")
@@ -602,12 +758,10 @@ def evaluation(province_name: str,
     ax2.set_ylabel("Probability")
     ax2.legend(loc="upper right", fontsize=9)
     ax2.grid(True, linestyle=":", alpha=0.6)
- 
-    # ── Rain Class ──
+
     ax3 = fig.add_subplot(gs[2])
     ax3.step(hours, gt_rc,    label="Ground Truth", color="steelblue",  linewidth=1.8, where="mid")
-    ax3.step(hours, pred_rc,  label="Prediction",   color="tomato",     linewidth=1.8,
-             linestyle="--", where="mid")
+    ax3.step(hours, pred_rc,  label="Prediction",   color="tomato",     linewidth=1.8, linestyle="--", where="mid")
     ax3.set_yticks([0, 1, 2])
     ax3.set_yticklabels(RAIN_CLASS_LABELS, fontsize=9)
     ax3.set_title(f"Rain Class  (Accuracy = {acc_rc:.1f} %)", fontsize=11)
@@ -615,26 +769,39 @@ def evaluation(province_name: str,
     ax3.set_xlabel("Forecast Horizon (hours)")
     ax3.legend(loc="upper right", fontsize=9)
     ax3.grid(True, linestyle=":", alpha=0.6)
- 
+
     plt.savefig(f"evaluation_{province_name}.png", dpi=150, bbox_inches="tight")
     print(f"  Plot saved → evaluation_{province_name}.png")
     plt.show()
 
-def incremental_update(data_path: str = DATA_PATH,
-                       new_data_path: str = NEW_DATA_PATH,
-                       model_path: str = MODEL_PATH,
-                       save_model_path:str = NEW_MODEL_PATH,
-                       replay_path: str = REPLAY_BUFFER_PATH,
-                       replay_save_path: str = RESULT_REPLAY_BUFFER_PATH):
+
+# ═════════════════════════════════════════════════════════════════════════════
+# INCREMENTAL UPDATE  — now loads from DB instead of CSV
+# ═════════════════════════════════════════════════════════════════════════════
+
+def incremental_update(
+    model_path: str = MODEL_PATH,
+    save_model_path: str = NEW_MODEL_PATH,
+    replay_path: str = REPLAY_BUFFER_PATH,
+    replay_save_path: str = RESULT_REPLAY_BUFFER_PATH,
+    table: str = WEATHER_TABLE,
+):
     """
     Runs one incremental update cycle:
-      load → filter new data → fine-tune → save.
-    
-    If new_data_path is provided, loads new data from that file (assumed to contain only new data)
-    and loads context from data_path (old data). Otherwise, loads full dataset from data_path and filters.
-    
-    replay_path: Path to load the existing replay buffer from.
-    replay_save_path: Path to save the updated replay buffer to (default same as replay_path).
+        load checkpoint → query new rows from DB → fine-tune → save.
+
+    The function uses `last_trained_until` from the checkpoint to automatically
+    determine which rows are "new".  No file paths for data are needed anymore —
+    everything is read from the PostgreSQL database configured via environment
+    variables (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD).
+
+    Parameters
+    ----------
+    model_path        : path to the existing model checkpoint (.pt)
+    save_model_path   : where to write the updated checkpoint
+    replay_path       : path to load the existing replay buffer from
+    replay_save_path  : path to write the updated replay buffer to
+    table             : DB table name (default: WEATHER_TABLE env-var)
     """
     # ── 1. Load checkpoint ──────────────────────────────────────────────
     print("Loading checkpoint …")
@@ -646,11 +813,9 @@ def incremental_update(data_path: str = DATA_PATH,
     num_provs = ckpt.get("num_provinces", len(le.classes_))
     last_ts   = pd.Timestamp(ckpt.get("last_trained_until", "1970-01-01"))
 
-    # Infer hidden_dim from the checkpoint so a mismatch with the global
-    # HIDDEN_DIM constant never causes a size-mismatch RuntimeError.
     hidden_dim = ckpt.get(
         "hidden_dim",
-        ckpt["model_state"]["enc_ln.weight"].shape[0]   # backward-compatible fallback
+        ckpt["model_state"]["enc_ln.weight"].shape[0]
     )
     if hidden_dim != HIDDEN_DIM:
         print(f"  [INFO] Checkpoint hidden_dim={hidden_dim} differs from "
@@ -661,56 +826,31 @@ def incremental_update(data_path: str = DATA_PATH,
     model.load_state_dict(ckpt["model_state"])
     print(f"  Model loaded. Last trained until: {last_ts}")
 
-    # ── 2. Load & filter new data ────────────────────────────────────────
-    print("Reading new data …")
-    if new_data_path is not None:
-        # Load new data from separate file (assumed to contain only new data)
-        new_df = pd.read_csv(new_data_path)
-        new_df["timestamp"] = pd.to_datetime(new_df["timestamp"])
-        new_df = new_df.sort_values(["province", "timestamp"]).reset_index(drop=True)
-        if len(new_df) == 0:
-            print("No new data found. Skipping update.")
-            return
-        new_end_ts = new_df["timestamp"].max()
-        print(f"  New rows: {len(new_df):,}  (from {new_data_path})")
+    # ── 2. Query new data from DB ────────────────────────────────────────
+    print(f"Querying new data from DB ({DB_HOST}/{DB_NAME}) …")
+    new_df = load_weather_from_db(after_ts=last_ts, table=table)
 
-        # Load old data for context
-        df_old = pd.read_csv(data_path)
-        df_old["timestamp"] = pd.to_datetime(df_old["timestamp"])
-        df_old = df_old.sort_values(["province", "timestamp"]).reset_index(drop=True)
-        context_df = (
-            df_old[df_old["timestamp"] <= last_ts]
-            .groupby("province", group_keys=False)
-            .apply(lambda g: g.sort_values("timestamp").tail(SEQ_LEN))
-        ).copy()
-    else:
-        # Original behavior: load full dataset and filter
-        df = pd.read_csv(data_path)
-        df["timestamp"] = pd.to_datetime(df["timestamp"])
-        df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
+    if new_df.empty:
+        print("No new data found in DB. Skipping update.")
+        return None
 
-        new_df = df[df["timestamp"] > last_ts].copy()
-        if len(new_df) == 0:
-            print("No new data found. Skipping update.")
-            return
+    new_end_ts = new_df["timestamp"].max()
+    print(f"  New rows: {len(new_df):,}  ({last_ts} → {new_end_ts})")
 
-        new_end_ts = new_df["timestamp"].max()
-        print(f"  New rows: {len(new_df):,}  ({last_ts} → {new_end_ts})")
+    # ── 3. Load context rows (last SEQ_LEN per province up to last_ts) ──
+    # These rows are only needed so the sliding-window dataset can form
+    # complete (seq_len, pred_len) windows at the boundary.
+    print("Loading context rows from DB …")
+    context_df = load_context_from_db(last_ts=last_ts, seq_len=SEQ_LEN, table=table)
+    print(f"  Context rows: {len(context_df):,}")
 
-        # Pull the last SEQ_LEN rows per province from OLD data as context prefix.
-        context_df = (
-            df[df["timestamp"] <= last_ts]
-            .groupby("province", group_keys=False)
-            .apply(lambda g: g.sort_values("timestamp").tail(SEQ_LEN))
-        ).copy()
-
+    # ── 4. Combine, engineer features, encode, scale ─────────────────────
     combined_df = pd.concat([context_df, new_df]).sort_values(
         ["province", "timestamp"]
     ).reset_index(drop=True)
 
     combined_df = add_time_features(combined_df)
 
-    # Assign province_id using EXISTING label encoder (no refit)
     unknown = set(combined_df["province"].unique()) - set(le.classes_)
     if unknown:
         print(f"[WARN] Unknown provinces dropped: {unknown}")
@@ -718,11 +858,9 @@ def incremental_update(data_path: str = DATA_PATH,
 
     combined_df["province_id"] = le.transform(combined_df["province"])
 
-    # Scale using EXISTING per-province scalers (no refit)
     combined_df = scale_new_data(combined_df, scalers, features)
 
     # Keep only the truly new portion after scaling
-    # (context rows were only needed so the scaler sees its window properly)
     scaled_new = combined_df[combined_df["timestamp"] > last_ts].copy()
 
     # Build train/val split (80/20 by time, per province)
@@ -732,11 +870,11 @@ def incremental_update(data_path: str = DATA_PATH,
         sub = sub.sort_values("timestamp")
         n   = len(sub)
         cut = max(int(n * cutoff_frac), SEQ_LEN + PRED_LEN)
-        if cut >= n:           # not enough data for a val split → all train
+        if cut >= n:
             train_parts.append(sub)
         else:
             train_parts.append(sub.iloc[:cut])
-            val_parts.append(sub.iloc[cut - SEQ_LEN:])  # small overlap for context
+            val_parts.append(sub.iloc[cut - SEQ_LEN:])
 
     train_new = pd.concat(train_parts).reset_index(drop=True) if train_parts else pd.DataFrame()
     val_new   = pd.concat(val_parts).reset_index(drop=True)   if val_parts   else pd.DataFrame()
@@ -745,12 +883,12 @@ def incremental_update(data_path: str = DATA_PATH,
     if len(new_train_ds) < MIN_NEW_SAMPLES:
         print(f"Only {len(new_train_ds)} new training samples — below threshold "
               f"({MIN_NEW_SAMPLES}). Skipping update.")
-        return
+        return None
 
     print(f"  New train samples: {len(new_train_ds):,} | "
           f"New val samples: {len(WeatherDataset(val_new, features)) if len(val_new) else 0:,}")
 
-    # ── 4. Load replay buffer ────────────────────────────────────────────
+    # ── 5. Load replay buffer ────────────────────────────────────────────
     print("Loading replay buffer …")
     try:
         replay_buffer = torch.load(replay_path, map_location="cpu", weights_only=False)
@@ -759,49 +897,28 @@ def incremental_update(data_path: str = DATA_PATH,
         print("  No replay buffer found — training on new data only (no EWC).")
         replay_buffer = []
 
-    # ── 5. Compute EWC Fisher on replay samples ──────────────────────────
+    # ── 6. Compute EWC Fisher on replay samples ──────────────────────────
     ewc = None
     fisher_samples = []
 
     if replay_buffer:
         print("Computing EWC Fisher information …")
-
-        # 1. Sample Fisher
-        fisher_samples = random.sample(
-            replay_buffer, min(2000, len(replay_buffer))
-        )
-
+        fisher_samples = random.sample(replay_buffer, min(2000, len(replay_buffer)))
         fisher_loader = DataLoader(
-            ReplayDataset(fisher_samples),
-            batch_size=BATCH_SIZE,
-            shuffle=True
+            ReplayDataset(fisher_samples), batch_size=BATCH_SIZE, shuffle=True
         )
-
         ewc = EWC(model, fisher_loader, DEVICE, n_batches=50)
         print("  EWC ready.")
 
-    # ── 6. Build loaders ─────────────────────────────────────────────────
-
+    # ── 7. Build loaders ─────────────────────────────────────────────────
     if replay_buffer:
-        # 2. Loại fisher_samples khỏi replay_buffer
         fisher_ids = set(map(id, fisher_samples))
-
-        remaining = [
-            s for s in replay_buffer
-            if id(s) not in fisher_ids
-        ]
-
-        # 3. Sample replay từ phần còn lại
-        replay_budget = random.sample(
-            remaining,
-            min(REPLAY_BUDGET, len(remaining))
-        )
+        remaining  = [s for s in replay_buffer if id(s) not in fisher_ids]
+        replay_budget = random.sample(remaining, min(REPLAY_BUDGET, len(remaining)))
     else:
         replay_budget = []
 
-    train_loader = make_mixed_loader(
-        new_train_ds, replay_budget, BATCH_SIZE, REPLAY_MIX_RATIO
-    )
+    train_loader = make_mixed_loader(new_train_ds, replay_budget, BATCH_SIZE, REPLAY_MIX_RATIO)
 
     val_loader = None
     if len(val_new) > 0:
@@ -809,7 +926,7 @@ def incremental_update(data_path: str = DATA_PATH,
         if len(val_ds) > 0:
             val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False)
 
-    # ── 7. Fine-tune ─────────────────────────────────────────────────────
+    # ── 8. Fine-tune ─────────────────────────────────────────────────────
     print(f"\nFine-tuning for up to {INC_EPOCHS} epochs  (LR={INC_LR}, "
           f"EWC λ={EWC_LAMBDA if ewc else 'N/A'}) …")
 
@@ -818,12 +935,11 @@ def incremental_update(data_path: str = DATA_PATH,
     bce_fn   = nn.BCEWithLogitsLoss()
     ce_fn    = nn.CrossEntropyLoss()
 
-    best_val_loss  = float("inf")
-    patience_cnt   = 0
-    best_state     = copy.deepcopy(model.state_dict())
+    best_val_loss = float("inf")
+    patience_cnt  = 0
+    best_state    = copy.deepcopy(model.state_dict())
 
     for ep in range(INC_EPOCHS):
-        # ── Train ──
         model.train()
         total_loss = 0.0
         for x, yt, yr, yc, pid in tqdm(train_loader, desc=f"Epoch {ep+1}/{INC_EPOCHS} train"):
@@ -843,7 +959,6 @@ def incremental_update(data_path: str = DATA_PATH,
 
         avg_train = total_loss / len(train_loader)
 
-        # ── Validate ──
         if val_loader is not None:
             model.eval()
             v_loss = 0.0
@@ -854,12 +969,10 @@ def incremental_update(data_path: str = DATA_PATH,
                         yc.to(DEVICE), pid.to(DEVICE)
                     )
                     pt, pr, pc, pa = model(x, pid)
-                    # Validation uses task loss only (no EWC penalty)
                     v_loss += task_loss(
                         pt, pr, pc, pa, yt, yr, yc, mae_fn, bce_fn, ce_fn
                     ).item()
             v_loss /= len(val_loader)
-
             print(f"  Epoch {ep+1:>2} | train: {avg_train:.4f} | val: {v_loss:.4f}")
 
             if v_loss < best_val_loss:
@@ -872,13 +985,12 @@ def incremental_update(data_path: str = DATA_PATH,
                     print(f"  Early stopping at epoch {ep+1}.")
                     break
         else:
-            # No val split — just save the last epoch
             print(f"  Epoch {ep+1:>2} | train: {avg_train:.4f}  (no val split)")
             best_state = copy.deepcopy(model.state_dict())
 
     model.load_state_dict(best_state)
 
-    # ── 8. Update replay buffer (FIFO) ───────────────────────────────────
+    # ── 9. Update replay buffer (FIFO) ───────────────────────────────────
     print("\nUpdating replay buffer …")
     new_buffer_samples = []
     for batch in DataLoader(new_train_ds, batch_size=BATCH_SIZE):
@@ -888,15 +1000,14 @@ def incremental_update(data_path: str = DATA_PATH,
                 (x_b[i], yt_b[i], yr_b[i], yc_b[i], pid_b[i])
             )
 
-    # Append new to the end; evict oldest from the front if over cap
     updated_buffer = replay_buffer + new_buffer_samples
     if len(updated_buffer) > REPLAY_BUFFER_SIZE:
-        updated_buffer = updated_buffer[-REPLAY_BUFFER_SIZE:]   # keep newest
+        updated_buffer = updated_buffer[-REPLAY_BUFFER_SIZE:]
 
     torch.save(updated_buffer, replay_save_path)
     print(f"  Buffer updated: {len(replay_buffer):,} → {len(updated_buffer):,} samples")
 
-    # ── 9. Save updated checkpoint ───────────────────────────────────────
+    # ── 10. Save updated checkpoint ──────────────────────────────────────
     print("Computing training canary proof …")
     canary_proof = compute_and_save_canaries(model, train_new, features, DEVICE)
     if canary_proof is None:
@@ -913,29 +1024,30 @@ def incremental_update(data_path: str = DATA_PATH,
         "label_encoder":      le,
         "features":           features,
         "num_provinces":      num_provs,
-        "hidden_dim":         hidden_dim,          # ← saved so future loads never mismatch
+        "hidden_dim":         hidden_dim,
         "last_trained_until": str(new_end_ts),
-        "canary_proof":       canary_proof,     # ← key for next incremental run
+        "canary_proof":       canary_proof,
     }, save_model_path)
 
     print(f"\nDone. Model updated through {new_end_ts}.")
     return True
 
+
+# ═════════════════════════════════════════════════════════════════════════════
+# ENTRY POINT
+# ═════════════════════════════════════════════════════════════════════════════
+
 if __name__ == "__main__":
     verify_training_cutoff(MODEL_PATH, strict=True)
 
-    # Train on ALL new data — no test slice carved out
     updated = incremental_update(
         model_path=MODEL_PATH,
-        new_data_path=NEW_DATA_PATH,
         save_model_path=NEW_MODEL_PATH,
         replay_path=REPLAY_BUFFER_PATH,
         replay_save_path=RESULT_REPLAY_BUFFER_PATH,
     )
 
-    # Optionally run evaluation on the most recent window
-    # (this is just for monitoring, not a true holdout)
     if updated:
-        evaluation("DaNang",    data_path=NEW_DATA_PATH, model_path=NEW_MODEL_PATH)
-        evaluation("HoChiMinh", data_path=NEW_DATA_PATH, model_path=NEW_MODEL_PATH)
-        evaluation("HaNoi",     data_path=NEW_DATA_PATH, model_path=NEW_MODEL_PATH)
+        evaluation("DaNang",    model_path=NEW_MODEL_PATH)
+        evaluation("HoChiMinh", model_path=NEW_MODEL_PATH)
+        evaluation("HaNoi",     model_path=NEW_MODEL_PATH)
