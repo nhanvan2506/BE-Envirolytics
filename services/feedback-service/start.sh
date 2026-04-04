@@ -10,6 +10,13 @@ if [ "$DEBUG" = "True" ]; then
     echo "📝 Development mode: Running Django development server..."
     exec python manage.py runserver 0.0.0.0:${APP_PORT:-8003}
 else
-    echo "⚙️ Production mode: Running Gunicorn..."
-    exec gunicorn apps.wsgi:application --bind 0.0.0.0:${APP_PORT:-8003} --workers 3 --worker-class sync --timeout 60
+    echo "⚙️ Production mode: Running Gunicorn with logging enabled..."
+    exec gunicorn apps.wsgi:application \
+        --bind 0.0.0.0:${APP_PORT:-8003} \
+        --workers 3 \
+        --worker-class sync \
+        --timeout 60 \
+        --access-logfile - \
+        --error-logfile - \
+        --access-logformat '[%(h)s] %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" (Time: %(L)ss)'
 fi

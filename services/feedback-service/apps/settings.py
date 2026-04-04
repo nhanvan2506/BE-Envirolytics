@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -200,7 +201,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = "en-us"
 
-TIME_ZONE = "UTC"
+TIME_ZONE = "Asia/Ho_Chi_Minh"
 
 USE_I18N = True
 
@@ -224,46 +225,58 @@ MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
 MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
 MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="feedback")
 
-# Logging configuration
+# ============================================================================
+# LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)
+# ============================================================================
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
         "verbose": {
-            "format": "{levelname} {asctime} {module} {process:d} {thread:d} {message}",
+            "format": "[{levelname}] {asctime} {name} {process:d} {thread:d} - {message}",
             "style": "{",
+            "datefmt": "%Y-%m-%d %H:%M:%S",
         },
         "simple": {
-            "format": "{levelname} {message}",
+            "format": "[{levelname}] {message}",
             "style": "{",
+        },
+    },
+    "filters": {
+        "exclude_static": {
+            "()": "django.utils.log.CallbackFilter",
+            "callback": lambda record: (
+                not record.pathname.endswith(("manage.py", "staticfiles"))
+            ),
         },
     },
     "handlers": {
         "console": {
+            "level": "INFO",
             "class": "logging.StreamHandler",
-            "formatter": "verbose",
-        },
-        "file": {
-            "class": "logging.FileHandler",
-            "filename": "debug.log",
             "formatter": "verbose",
         },
     },
     "loggers": {
-        "api.permissions": {
-            "handlers": ["console", "file"],
-            "level": "DEBUG",
-            "propagate": False,
-        },
-        "api.authentication": {
-            "handlers": ["console", "file"],
-            "level": "DEBUG",
-            "propagate": False,
-        },
         "django": {
-            "handlers": ["console", "file"],
-            "level": "INFO",
+            "handlers": ["console"],
+            "level": os.getenv("DJANGO_LOG_LEVEL", "INFO"),
             "propagate": False,
+        },
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "django.db.backends": {
+            "handlers": ["console"],
+            "level": "WARNING",
+            "propagate": False,
+        },
+        "api": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": True,
         },
     },
 }
