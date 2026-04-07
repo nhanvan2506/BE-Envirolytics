@@ -229,7 +229,7 @@ MINIO_ENDPOINT_EXTERNAL = env(
 )
 MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
 MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
-MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="feedback")
+MINIO_BUCKET_WEATHER = env("MINIO_BUCKET_NAME", default="weather")
 
 # API key for NiFi / machine-to-machine ingestion
 WEATHER_INGEST_API_KEY = env("WEATHER_INGEST_API_KEY", default="")

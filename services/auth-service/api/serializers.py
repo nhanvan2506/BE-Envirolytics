@@ -273,7 +273,7 @@ class UserUpdateAvatarSerializer(serializers.ModelSerializer):
         - Old avatars are automatically deleted from storage before new upload
         - Credentials and endpoints are loaded from environment variables:
           MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, MINIO_ENDPOINT_INTERNAL, MINIO_BUCKET_IAM
-        - Generated key format: user_{user_id}_avatar_{original_filename}
+        - Generated key format: <user_uuid>/<original_filename>
         - Internal endpoint (http://minio:9000) used for Django -> MinIO communication
 
     Configuration:
@@ -344,8 +344,9 @@ class UserUpdateAvatarSerializer(serializers.ModelSerializer):
                     # In production, implement proper logging here
                     pass
 
-            # Generate a unique key for the new avatar
-            key = f"user_{instance.id}_avatar_{avatar.name}"
+            # Generate a user-scoped key for the new avatar
+            sanitized_filename = os.path.basename(avatar.name)
+            key = f"{instance.id}/{sanitized_filename}"
 
             # Upload the new avatar to MinIO
             s3_client.upload_fileobj(avatar, MINIO_BUCKET_IAM, key)
@@ -421,7 +422,7 @@ class UserReadSerializer(serializers.ModelSerializer):
 
         Returns:
             str: Full S3 URL to the avatar image
-                Example: http://localhost:9000/iam/user_<uuid>_avatar_<filename>
+                Example: http://localhost:9000/iam/<user_uuid>/<filename>
             None: If user has no avatar (avatar_key is empty or None)
 
         Configuration:

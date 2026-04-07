@@ -204,7 +204,7 @@ urlpatterns = [
     # Description: Upload or update user avatar image (owner or admin)
     # Request:  FormData with 'avatar' field containing image file
     #           Content-Type: multipart/form-data
-    # Response: 200 OK {"avatar_key": "user_<uuid>_avatar"}
+    # Response: 200 OK {"avatar_key": "<user_uuid>/<filename>"}
     #          400 Bad Request (invalid image or validation error)
     #          401 Unauthorized (not authenticated)
     #          403 Forbidden (user is not the owner or admin)
@@ -214,8 +214,8 @@ urlpatterns = [
     # Serializer: UserUpdateAvatarSerializer
     # Notes:
     #   - Old avatar is automatically deleted from MinIO S3 if it exists
-    #   - New avatar is uploaded to MinIO with ID-based predictable key
-    #   - Avatar URL format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+    #   - New avatar is uploaded to MinIO with user-scoped key
+    #   - Avatar URL format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user_uuid}/{filename}
     #   - Supports common image formats (JPEG, PNG, GIF, etc.)
     #   - Non-admin users can only upload avatars for themselves
     path(
@@ -227,7 +227,7 @@ urlpatterns = [
     # Description: Upload or update current authenticated user's avatar
     # Request:  FormData with 'avatar' field containing image file
     #           Content-Type: multipart/form-data
-    # Response: 200 OK {"avatar_key": "user_<uuid>_avatar"}
+    # Response: 200 OK {"avatar_key": "<user_uuid>/<filename>"}
     #          400 Bad Request (invalid image or validation error)
     #          401 Unauthorized (not authenticated)
     # Permissions: IsAuthenticated
@@ -250,14 +250,14 @@ urlpatterns = [
     #     "first_name": "...",
     #     "last_name": "...",
     #     "email": "...",
-    #     "avatar_url": "http://localhost:9000/iam/user_{id}_avatar" or null
+    #     "avatar_url": "http://localhost:9000/iam/<user_uuid>/<filename>" or null
     # }
     #          404 Not Found (user does not exist)
     # Permissions: IsAuthenticated
     # View: get_user_name (function-based view)
     # Notes:
     #   - Returns only essential user information
-    #   - Avatar URL is generated based on user ID (predictable format)
+    #   - Avatar URL is generated from the stored avatar key
     #   - Useful for user mentions, comments, team lists
     #   - More lightweight than GET /users/<uuid:id>/
     path(
@@ -309,14 +309,14 @@ urlpatterns = [
 # 2. Avatar Upload & Storage
 #    - Avatars uploaded to MinIO S3 storage via POST /users/<id>/avatar/
 #    - Old avatars automatically deleted before new upload
-#    - Stored with ID-based predictable key: user_{user_id}_avatar
-#    - Avatar URLs generated dynamically: {MINIO_ENDPOINT}/{MINIO_BUCKET}/user_{user_id}_avatar
+#    - Stored with user-scoped key: {user_uuid}/{filename}
+#    - Avatar URLs generated dynamically: {MINIO_ENDPOINT}/{MINIO_BUCKET}/{user_uuid}/{filename}
 #    - MinIO credentials & endpoints loaded from environment variables
 #    - Supports common image formats (JPEG, PNG, GIF, WebP, etc.)
 #
 # 3. Avatar URL Generation
-#    - Avatar URLs generated dynamically using ID-based format
-#    - Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+#    - Avatar URLs generated dynamically using the stored MinIO key
+#    - Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user_uuid}/{filename}
 #    - MinIO endpoint and bucket configured via environment variables
 #    - Avatar URLs present in UserReadSerializer.avatar_url field
 #    - Returns null if user has no avatar (avatar_key is empty)

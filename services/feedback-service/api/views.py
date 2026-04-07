@@ -393,7 +393,7 @@ class AttachmentUploadView(generics.CreateAPIView):
         mime_type = file_obj.content_type
         file_hash = calculate_file_hash(file_obj)
         
-        # Chú ý: truyền 'feedback' làm owner_type để phân biệt với 'campaign' trên S3
+        # Store feedback attachments directly under the feedback UUID root
         file_key = generate_file_key('feedback', feedback.id, file_name)
 
         # 5. Upload to MinIO S3

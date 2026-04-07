@@ -245,7 +245,7 @@ class AttachmentUploadSerializer(serializers.Serializer):
     owner_id = serializers.UUIDField(write_only=True)
 
     def validate(self, attrs):
-        """Validate owner exists."""
+        """Validate owner exists and resolve campaign hierarchy for storage."""
         owner_type_str = attrs.get("owner_type")
         owner_id = attrs.get("owner_id")
 
@@ -259,12 +259,38 @@ class AttachmentUploadSerializer(serializers.Serializer):
         if not model_class:
             raise serializers.ValidationError({"owner_type": "Invalid owner type."})
 
-        if not model_class.objects.filter(id=owner_id).exists():
+        owner_instance = None
+        campaign_id = None
+        activity_id = None
+
+        if owner_type_str == "campaign":
+            owner_instance = Campaign.objects.filter(id=owner_id).first()
+            if owner_instance:
+                campaign_id = owner_instance.id
+        elif owner_type_str == "activity":
+            owner_instance = Activity.objects.select_related("campaign").filter(id=owner_id).first()
+            if owner_instance and owner_instance.campaign:
+                campaign_id = owner_instance.campaign.id
+        elif owner_type_str == "participant":
+            owner_instance = (
+                Participant.objects.select_related("activity__campaign")
+                .filter(id=owner_id)
+                .first()
+            )
+            if owner_instance and owner_instance.activity:
+                activity_id = owner_instance.activity.id
+                if owner_instance.activity.campaign:
+                    campaign_id = owner_instance.activity.campaign.id
+
+        if not owner_instance:
             raise serializers.ValidationError(
                 {"owner_id": f"{owner_type_str.capitalize()} not found."}
             )
 
         attrs["model_class"] = model_class
+        attrs["owner_instance"] = owner_instance
+        attrs["campaign_id"] = campaign_id
+        attrs["activity_id"] = activity_id
         return attrs
 
     def create(self, validated_data):
@@ -273,6 +299,8 @@ class AttachmentUploadSerializer(serializers.Serializer):
         owner_type_str = validated_data["owner_type"]
         owner_id = validated_data["owner_id"]
         model_class = validated_data["model_class"]
+        campaign_id = validated_data.get("campaign_id")
+        activity_id = validated_data.get("activity_id")
 
         request = self.context.get("request")
         user = request.user if request else None
@@ -284,8 +312,14 @@ class AttachmentUploadSerializer(serializers.Serializer):
         # Calculate file hash
         file_hash = calculate_file_hash(file)
 
-        # Generate unique file key
-        file_key = generate_file_key(owner_type_str, owner_id, file.name)
+        # Generate campaign-rooted file key
+        file_key = generate_file_key(
+            owner_type_str,
+            owner_id,
+            file.name,
+            campaign_id=campaign_id,
+            activity_id=activity_id,
+        )
 
         # Get ContentType for the owner model (do this before upload to fail fast)
         content_type = ContentType.objects.get_for_model(model_class)

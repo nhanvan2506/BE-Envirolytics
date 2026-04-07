@@ -343,7 +343,7 @@ def get_user_profile(request):
     """
     Get current authenticated user's profile.
 
-    Returns the authenticated user's full profile including ID-based avatar URL.
+    Returns the authenticated user's full profile including the current avatar URL.
     """
     serializer = UserReadSerializer(request.user)
     return Response(serializer.data, status=status.HTTP_200_OK)
@@ -355,9 +355,9 @@ def get_user_name(request, user_id):
     """
     Lightweight endpoint to get specific user details by ID.
 
-    Returns user information including ID-based avatar URL.
-    The avatar URL is generated from the user's ID regardless of filename:
-    Format: http://localhost:9000/iam/user_{user_id}_avatar
+    Returns user information including the current avatar URL.
+    The avatar URL follows the stored MinIO key format:
+    Format: http://localhost:9000/iam/<user_uuid>/<filename>
 
     Note: Standard UserRetrieveUpdateDestroyView also covers this,
     but this function allows specific json formatting.
@@ -372,7 +372,7 @@ def get_user_name(request, user_id):
                 "first_name": user.first_name,
                 "last_name": user.last_name,
                 "email": user.email,
-                "avatar_url": _generate_avatar_url(user),  # ID-based avatar URL
+                "avatar_url": _generate_avatar_url(user),  # Current avatar URL
                 # "username": user.username, # Uncomment if needed as per docstring
             },
             status=status.HTTP_200_OK,
@@ -416,7 +416,7 @@ class UserAvatarUploadView(generics.UpdateAPIView):
             "last_name": "...",
             "phone": "...",
             "region_id": 1,
-            "avatar_url": "http://localhost:9000/iam/user_<uuid>_avatar",
+            "avatar_url": "http://localhost:9000/iam/<user_uuid>/<filename>",
             "created_at": "...",
             "updated_at": "..."
         }
@@ -430,7 +430,7 @@ class UserAvatarUploadView(generics.UpdateAPIView):
     Implementation:
         - Uses UserUpdateAvatarSerializer to handle upload and MinIO storage
         - Serializer automatically deletes old avatar if it exists
-        - Avatar stored with ID-based key: user_{user_id}_avatar
+        - Avatar stored with user-scoped key: <user_uuid>/<filename>
         - MinIO credentials loaded from environment variables
         - Returns UserReadSerializer with updated avatar_url
     """

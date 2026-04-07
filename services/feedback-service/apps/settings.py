@@ -223,7 +223,7 @@ MINIO_ENDPOINT_EXTERNAL = env(
 )
 MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
 MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
-MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="feedback")
+MINIO_BUCKET_FEEDBACK = env("MINIO_BUCKET_NAME", default="feedback")
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)
