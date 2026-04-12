@@ -18,7 +18,7 @@ warnings.filterwarnings("ignore")
 #   DB_HOST=forecast-db, DB_PORT=5432, DB_NAME=forecast_db,
 #   DB_USER=forecast_user, DB_PASSWORD=forecast_password
 DB_HOST     = os.environ.get("DB_HOST",     "localhost")
-DB_PORT     = os.environ.get("DB_PORT",     "5432")
+DB_PORT     = os.environ.get("DB_PORT",     "5433")
 DB_NAME     = os.environ.get("DB_NAME",     "forecast_db")
 DB_USER     = os.environ.get("DB_USER",     "forecast_user")
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "forecast_password")
@@ -30,8 +30,8 @@ WEATHER_TABLE = os.environ.get("WEATHER_TABLE", "weather_data")
 # Maps actual DB column names → internal names used throughout the pipeline.
 # Only columns that differ from the internal names need to be listed here.
 DB_COLUMN_MAP = {
-    "city": "province",   # DB uses "city",  pipeline uses "province"
-    "time": "timestamp",  # DB uses "time",  pipeline uses "timestamp"
+    "province": "province",  
+    "timestamp": "timestamp",  
 }
 
 # The exact set of columns the model pipeline needs after renaming.
@@ -44,9 +44,9 @@ PIPELINE_COLUMNS = [
 ]
 
 # ── File paths (only for model / replay buffer; data now comes from DB) ──────
-MODEL_PATH         = os.environ.get("MODEL_PATH",         "gcn_st_lstm_rolling.pt")
+MODEL_PATH         = os.environ.get("MODEL_PATH",         "incremental_gcn_st_lstm_rolling.pt")
 REPLAY_BUFFER_PATH = os.environ.get("REPLAY_BUFFER_PATH", "replay_buffer.pt")
-NEW_MODEL_PATH     = os.environ.get("NEW_MODEL_PATH",     "incremental_gcn_st_lstm_rolling.pt")
+NEW_MODEL_PATH     = os.environ.get("NEW_MODEL_PATH",     "new_incremental_gcn_st_lstm_rolling.pt")
 RESULT_REPLAY_BUFFER_PATH = os.environ.get("RESULT_REPLAY_BUFFER_PATH", "replay_buffer_updated.pt")
 
 DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
@@ -55,6 +55,7 @@ PRED_LEN     = 168
 BATCH_SIZE   = 64
 HIDDEN_DIM   = 96
 DROPOUT_RATE = 0.2
+ROLLING_BUFFER_ROWS = 720  
 
 FEATURES = ["temperature_2m", "relative_humidity_2m", "dew_point_2m",
             "surface_pressure", "cloud_cover_mid", "cloud_cover_high", "wind_speed_10m",
@@ -66,16 +67,6 @@ FEATURES = ["temperature_2m", "relative_humidity_2m", "dew_point_2m",
 # ═════════════════════════════════════════════════════════════════════════════
 
 def normalize_db_df(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Rename DB columns to the internal names expected by the rest of the pipeline,
-    then drop every column that the pipeline does not use.
-
-    DB schema  →  internal name
-    ----------    -------------
-    city       →  province
-    time       →  timestamp
-    (all other extra columns are silently dropped)
-    """
     df = df.rename(columns=DB_COLUMN_MAP)
     keep = [c for c in PIPELINE_COLUMNS if c in df.columns]
     missing = [c for c in PIPELINE_COLUMNS if c not in df.columns]
@@ -140,27 +131,27 @@ def load_weather_from_db(
     params: dict = {}
 
     if after_ts is not None:
-        conditions.append("time > :after_ts")          # DB column is "time"
+        conditions.append("timestamp > :after_ts")          # DB column is "time"
         params["after_ts"] = pd.Timestamp(after_ts)
 
     if up_to_ts is not None:
-        conditions.append("time <= :up_to_ts")         # DB column is "time"
+        conditions.append("timestamp <= :up_to_ts")         # DB column is "time"
         params["up_to_ts"] = pd.Timestamp(up_to_ts)
 
     if provinces is not None and len(provinces) > 0:
-        conditions.append("city = ANY(:provinces)")    # DB column is "city"
+        conditions.append("province = ANY(:provinces)")    # DB column is "province"
         params["provinces"] = list(provinces)
 
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    query = text(f"SELECT * FROM {table} {where} ORDER BY city, time")
+    query = text(f"SELECT * FROM {table} {where} ORDER BY province, timestamp")
 
     with engine.connect() as conn:
         df = pd.read_sql(query, conn, params=params)
 
     if df.empty:
-        return df
+        return pd.DataFrame(columns=PIPELINE_COLUMNS)
 
-    df = normalize_db_df(df)                           # city→province, time→timestamp, drop extras
+    df = normalize_db_df(df)                           
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
     return df
@@ -176,31 +167,32 @@ def load_context_from_db(last_ts, seq_len: int = SEQ_LEN, table: str = WEATHER_T
 
     engine = get_db_engine()
 
-    # Fetch per-city tail using a window function — avoids pulling the
-    # entire historical table into Python memory.
     query = text(f"""
         SELECT *
         FROM (
             SELECT *,
                    ROW_NUMBER() OVER (
-                       PARTITION BY city          -- DB column is "city"
-                       ORDER BY time DESC         -- DB column is "time"
+                       PARTITION BY province          -- DB column is "province"
+                       ORDER BY timestamp DESC         -- DB column is "timestamp"
                    ) AS rn
             FROM {table}
-            WHERE time <= :last_ts               -- DB column is "time"
+            WHERE timestamp <= :last_ts               -- DB column is "timestamp"
         ) ranked
         WHERE rn <= :seq_len
-        ORDER BY city, time                      -- DB columns
+        ORDER BY province, timestamp                      -- DB columns
     """)
 
     with engine.connect() as conn:
         df = pd.read_sql(query, conn, params={"last_ts": pd.Timestamp(last_ts), "seq_len": seq_len})
 
+    # if df.empty:
+    #     return df
+
     if df.empty:
-        return df
+        return pd.DataFrame(columns=PIPELINE_COLUMNS)
 
     df = df.drop(columns=["rn"], errors="ignore")
-    df = normalize_db_df(df)                           # city→province, time→timestamp, drop extras
+    df = normalize_db_df(df)                          
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.sort_values(["province", "timestamp"]).reset_index(drop=True)
     return df
@@ -555,7 +547,16 @@ class EWC:
 
 def add_time_features(d: pd.DataFrame) -> pd.DataFrame:
     """Adds cyclic hour/doy features and rain_class — same logic as full training."""
-    d = d.groupby("province", group_keys=False).apply(lambda g: g.ffill().bfill())
+    d = d.copy()
+
+    # Preserve identifier columns while filling missing weather values
+    # within each province.
+    fill_cols = [c for c in d.columns if c not in ("province", "timestamp")]
+    if fill_cols:
+        d[fill_cols] = d.groupby("province")[fill_cols].transform(
+            lambda g: g.ffill().bfill()
+        )
+    d["timestamp"] = pd.to_datetime(d["timestamp"])
     d["hour"]     = d["timestamp"].dt.hour
     d["doy"]      = d["timestamp"].dt.dayofyear
     d["sin_hour"] = np.sin(2 * np.pi * d["hour"] / 24)
@@ -840,9 +841,24 @@ def incremental_update(
     # ── 3. Load context rows (last SEQ_LEN per province up to last_ts) ──
     # These rows are only needed so the sliding-window dataset can form
     # complete (seq_len, pred_len) windows at the boundary.
-    print("Loading context rows from DB …")
-    context_df = load_context_from_db(last_ts=last_ts, seq_len=SEQ_LEN, table=table)
-    print(f"  Context rows: {len(context_df):,}")
+    # print("Loading context rows from DB …")
+    # context_df = load_context_from_db(last_ts=last_ts, seq_len=SEQ_LEN, table=table)
+    # print(f"  Context rows: {len(context_df):,}")
+    print("Loading rolling context …")
+    context_dict = ckpt.get("rolling_context")
+
+    if context_dict is not None:
+        context_df = pd.DataFrame(context_dict)
+        context_df["timestamp"] = pd.to_datetime(context_df["timestamp"])
+        print(f"  Rolling context rows (from checkpoint): {len(context_df):,}")
+    else:
+        print("  No rolling context found → fallback to DB")
+        context_df = load_context_from_db(
+            last_ts=last_ts,
+            seq_len=ROLLING_BUFFER_ROWS,
+            table=table
+        )
+        print(f"  Context rows (from DB): {len(context_df):,}")
 
     # ── 4. Combine, engineer features, encode, scale ─────────────────────
     combined_df = pd.concat([context_df, new_df]).sort_values(
@@ -860,21 +876,27 @@ def incremental_update(
 
     combined_df = scale_new_data(combined_df, scalers, features)
 
-    # Keep only the truly new portion after scaling
-    scaled_new = combined_df[combined_df["timestamp"] > last_ts].copy()
-
-    # Build train/val split (80/20 by time, per province)
+    # Build train/val split per province while retaining enough historical
+    # context to form boundary windows across `last_ts`.
     cutoff_frac = 0.8
     train_parts, val_parts = [], []
-    for pid, sub in scaled_new.groupby("province_id"):
+    min_history = SEQ_LEN + PRED_LEN - 1
+    for pid, sub in combined_df.groupby("province_id"):
         sub = sub.sort_values("timestamp")
-        n   = len(sub)
+        new_mask = sub["timestamp"] > last_ts
+        if not new_mask.any():
+            continue
+
+        first_new_pos = int(np.flatnonzero(new_mask.to_numpy())[0])
+        sub_recent = sub.iloc[max(0, first_new_pos - min_history):].copy()
+
+        n = len(sub_recent)
         cut = max(int(n * cutoff_frac), SEQ_LEN + PRED_LEN)
         if cut >= n:
-            train_parts.append(sub)
+            train_parts.append(sub_recent)
         else:
-            train_parts.append(sub.iloc[:cut])
-            val_parts.append(sub.iloc[cut - SEQ_LEN:])
+            train_parts.append(sub_recent.iloc[:cut])
+            val_parts.append(sub_recent.iloc[max(0, cut - SEQ_LEN):])
 
     train_new = pd.concat(train_parts).reset_index(drop=True) if train_parts else pd.DataFrame()
     val_new   = pd.concat(val_parts).reset_index(drop=True)   if val_parts   else pd.DataFrame()
@@ -1016,6 +1038,17 @@ def incremental_update(
             "to build a single window. The checkpoint will NOT be saved to avoid "
             "creating an unverifiable model."
         )
+    
+    print("Saving rolling context …")
+
+    rolling_context = (
+        combined_df
+        .groupby("province", group_keys=False)
+        .apply(lambda g: g.sort_values("timestamp").tail(ROLLING_BUFFER_ROWS))
+        .reset_index(drop=True)
+    )
+
+    print(f"  Rolling context saved: {len(rolling_context):,} rows")
 
     torch.save({
         "model_state":        model.state_dict(),
@@ -1027,6 +1060,7 @@ def incremental_update(
         "hidden_dim":         hidden_dim,
         "last_trained_until": str(new_end_ts),
         "canary_proof":       canary_proof,
+        "rolling_context": rolling_context.to_dict(orient="list"), # add new rolling context to checkpoint
     }, save_model_path)
 
     print(f"\nDone. Model updated through {new_end_ts}.")
