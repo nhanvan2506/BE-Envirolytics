@@ -1,113 +1,200 @@
-import requests
-import os
 import json
+import os
+import re
 import time
-from typing import Any, Dict
+import unicodedata
+from datetime import datetime
+from typing import Any, Dict, List
+
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
-api_key = os.getenv("OPEN_ROUTER_KEY_HOCHIMINH")
 
-url = "https://openrouter.ai/api/v1/chat/completions"
-headers = {
-    "Authorization": f"Bearer {api_key}",
-    "Content-Type": "application/json"
-}
 
-weather = {
-    "temperature": 2,
-    "humidity": 100
-}
+def normalize_province_name(province_name: str) -> str:
+    """Convert province names like 'Ho Chi Minh' to 'HOCHIMINH'."""
+    normalized = unicodedata.normalize("NFKD", province_name)
+    ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
+    return "".join(char for char in ascii_text.upper() if char.isalnum())
 
-prompt = f"""
-In Ho Chi Minh City, Vietnam
-Temperature: {weather['temperature']}°C
-Humidity: {weather['humidity']}%
 
-Generate 3 practical solutions for civilians.
+def get_groq_key() -> str:
+    env_key = "GROQ_API_KEY"
+    api_key = os.getenv(env_key) or os.getenv("GROQ_API_KEY_TEST")
 
-Return ONLY valid JSON. No explanation, no text outside JSON.
+    if not api_key:
+        raise ValueError(
+            f"Missing Groq API key. Expected `{env_key}` or fallback `GROQ_API_KEY_TEST`."
+        )
 
-Format:
-[
-  {{"solution": "..."}},
-  {{"solution": "..."}},
-  {{"solution": "..."}}
-]
-"""
+    return api_key
 
-data = {
-    "model": "qwen/qwen3.6-plus-preview:free",
-    "messages": [{"role": "user", "content": prompt}]
-}
 
-response = requests.post(url, headers=headers, json=data)
-result = response.json()
+def format_prompt_time(value: Any) -> str:
+    """Format a DB timestamp or datetime for the prompt."""
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise TypeError("forecast_time must be a datetime or ISO-format string.")
 
-try:
-    solutions = json.loads(result["choices"][0]["message"]["content"])
-except Exception as e:
-    print("Error parsing LLM output:", e)
-    print(result)
-    exit()
+    return dt.strftime("%H:%M on %d/%m/%Y")
 
-USE_LLM_JUDGE = True  
+
+def call_groq_chat(
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float = 0.2,
+    max_tokens: int = 800,
+) -> Dict[str, Any]:
+    response = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        },
+        timeout=60,
+    )
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        details = response.text.strip()
+        raise requests.HTTPError(
+            f"{exc}. Response from Groq: {details}",
+            response=response,
+        ) from exc
+
+    data = response.json()
+    if "choices" not in data:
+        raise ValueError(f"Unexpected Groq response for model `{model}`: {data}")
+
+    return data
+
+
+def split_solutions(raw_text: str) -> List[str]:
+    lines = []
+    for line in raw_text.splitlines():
+        cleaned = line.strip()
+        if not cleaned:
+            continue
+        cleaned = re.sub(r"^\d+[\).\-\s]+", "", cleaned).strip()
+        cleaned = re.sub(r"^[-*]\s+", "", cleaned).strip()
+        if cleaned:
+            lines.append(cleaned)
+
+    if len(lines) >= 5:
+        return lines[:5]
+
+    blocks = [
+        block.strip(" \n\r\t-*")
+        for block in re.split(r"\n\s*\n", raw_text)
+        if block.strip()
+    ]
+    if len(blocks) >= 5:
+        return blocks[:5]
+
+    return lines or blocks
+
+
+def generate_solutions_from_model(
+    api_key: str,
+    model: str,
+    prompt: str,
+) -> Dict[str, Any]:
+    max_tokens = 256 if "prompt-guard" in model else 800
+    result = call_groq_chat(
+        api_key=api_key,
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.2,
+        max_tokens=max_tokens,
+    )
+    raw_solution = result["choices"][0]["message"]["content"].strip()
+    if not raw_solution:
+        raise ValueError(f"Model `{model}` returned an empty response.")
+
+    solutions = split_solutions(raw_solution)
+    if not solutions:
+        raise ValueError(f"Model `{model}` returned no parseable solutions.")
+
+    return {
+        "model": model,
+        "raw_solution": raw_solution,
+        "solutions": solutions,
+    }
+
 
 def extract_json_from_text(text: str) -> Any:
     """Extract JSON from text, handling incomplete or malformed JSON."""
     if text is None:
         return None
-    
-    # First try: direct JSON parse
+
     try:
         return json.loads(text)
     except Exception:
         pass
-    
-    # Second try: find JSON object/array in text
-    for start_char, end_char in (("{" , "}"), ("[", "]")):
-        s = text.find(start_char)
-        e = text.rfind(end_char)
-        if s != -1 and e != -1 and e > s:
+
+    for start_char, end_char in (("{", "}"), ("[", "]")):
+        start_index = text.find(start_char)
+        end_index = text.rfind(end_char)
+        if start_index != -1 and end_index != -1 and end_index > start_index:
             try:
-                return json.loads(text[s:e+1])
+                return json.loads(text[start_index : end_index + 1])
             except Exception:
                 pass
-    
-    # Third try: regex extraction for JSON-like content
-    import re
-    # Try to find JSON object
-    json_pattern = r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}'
+
+    json_pattern = r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
     matches = re.findall(json_pattern, text, re.DOTALL)
     for match in matches:
         try:
             return json.loads(match)
         except Exception:
             pass
-    
+
     return None
 
 
-def llm_judge_solution(solution_text: str, weather: Dict[str, Any], model: str = None, max_retries: int = 2) -> Any:
-    """Use LLM as judge to evaluate a solution.
-    
-    Scores the solution on: Impact, Feasibility, Cost, Coverage, Urgency
-    Returns JSON with scores and priority, or None on failure.
-    """
-    if model is None:
-        model = data.get("model")
+def parse_judge_plaintext(text: str) -> Dict[str, Any]:
+    parsed: Dict[str, Any] = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        parsed[key.strip().lower().replace(" ", "_")] = value.strip()
+    return parsed
 
-    system = (
-        "You are an objective, concise judge. Score the provided solution against the "
-        "rubric and return ONLY valid JSON that adheres to the requested schema."
-    )
+
+def llm_judge_solution(
+    api_key: str,
+    solution_text: str,
+    weather: Dict[str, Any],
+    model: str,
+    max_retries: int = 2,
+) -> Any:
+    """Use a Groq-hosted LLM as judge to evaluate a candidate solution set."""
+    if "prompt-guard" in model:
+        raise ValueError(
+            f"Model `{model}` is a Prompt Guard safety classifier with a 512-token window, "
+            "so it is not suitable for this scoring/judging prompt."
+        )
+
+    system = "You are an evaluator for civilian weather-response solutions. Return only the requested evaluation."
 
     user = f"""Weather context:
 Temperature: {weather['temperature']} C
-Humidity: {weather['humidity']}%
+Rain Probability: {weather['rain_probability']}%
 
-Solution:
-'{solution_text}'
+Candidate solutions:
+{solution_text}
 
 Rubric and output format:
 - Score each criterion on integer scale 1-10 (higher is better).
@@ -121,99 +208,143 @@ Rubric and output format:
   overall = 0.4*Impact + 0.2*Feasibility + 0.2*Urgency + 0.1*Coverage + 0.1*(10-Cost)
 - Priority: "High" if overall_score >=75, "Medium" if >=50 else "Low".
 
-Return ONLY this JSON object (no extra text):
-{{
-  "impact": int,
-  "feasibility": int,
-  "cost": int,
-  "coverage": int,
-  "urgency": int,
-  "overall_score": float,
-  "priority": "High|Medium|Low",
-  "rationale": "one-sentence justification (max 40 words)"
-}}
+Return the evaluation as plain text using this exact layout:
+Impact: <1-10>
+Feasibility: <1-10>
+Cost: <1-10>
+Coverage: <1-10>
+Urgency: <1-10>
+Overall Score: <0-100>
+Priority: <High/Medium/Low>
+Rationale: <one sentence, max 30 words>
 """
 
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user}
-        ],
-        "temperature": 0.0,
-        "max_tokens": 400,
-    }
-
     for attempt in range(max_retries + 1):
-        resp = None
         try:
-            resp = requests.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            resp_data = resp.json()
-            if "choices" in resp_data and len(resp_data["choices"]) > 0:
-                text = resp_data["choices"][0].get("message", {}).get("content")
-            else:
-                text = str(resp_data)
-        except Exception as e:
-            text = resp.text if resp and hasattr(resp, 'text') else str(e)
+            resp_data = call_groq_chat(
+                api_key=api_key,
+                model=model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.0,
+                max_tokens=400,
+            )
+            text = resp_data["choices"][0]["message"]["content"].strip()
+        except Exception as exc:
+            text = str(exc)
 
         parsed = extract_json_from_text(text)
         if parsed is not None:
             return parsed
-        
-        # Debug: show what we got
-        if attempt < max_retries:
-            print(f"  [Attempt {attempt+1}] Failed to parse JSON, retrying...")
-            print(f"  Response preview: {str(text)[:200]}...")
 
+        if text:
+            parsed_text = parse_judge_plaintext(text)
+            return parsed_text if parsed_text else text
+
+        if attempt < max_retries:
+            print(f"  [Attempt {attempt + 1}] Empty judge response, retrying...")
         time.sleep(0.5 * (attempt + 1))
 
-    print(f"LLM judge failed to return JSON")
+    print("LLM judge failed to return usable output")
     return None
+
 
 FEATURE_KEYWORDS = {
     "hydration": [
-        "drink", "water", "hydrate", "fluid", "fluid replacement", "hydration"
+        "drink",
+        "water",
+        "hydrate",
+        "fluid",
+        "fluid replacement",
+        "hydration",
     ],
     "cooling": [
-        "air conditioning", "ac", "fan", "cooling center", "cool shower", "cold shower",
-        "cooling", "cool water", "air conditioner", "mist"
+        "air conditioning",
+        "ac",
+        "fan",
+        "cooling center",
+        "cool shower",
+        "cold shower",
+        "cooling",
+        "cool water",
+        "air conditioner",
+        "mist",
     ],
     "avoid_heat": [
-        "stay indoors", "avoid sun", "seek shade", "limit outdoor",
-        "avoid heat", "sun exposure", "peak heat", "stay inside", "indoors"
+        "stay indoors",
+        "avoid sun",
+        "seek shade",
+        "limit outdoor",
+        "avoid heat",
+        "sun exposure",
+        "peak heat",
+        "stay inside",
+        "indoors",
     ],
     "protection": [
-        "hat", "umbrella", "light clothing", "protective clothing", "sunscreen",
-        "cover skin", "long sleeves"
+        "hat",
+        "umbrella",
+        "light clothing",
+        "protective clothing",
+        "sunscreen",
+        "cover skin",
+        "long sleeves",
     ],
     "social": [
-        "check on", "vulnerable", "elderly", "children", "neighbors", "community",
-        "family", "help others"
-    ]
+        "check on",
+        "vulnerable",
+        "elderly",
+        "children",
+        "neighbors",
+        "community",
+        "family",
+        "help others",
+    ],
 }
 
 HIGH_COST_KEYWORDS = [
-    "air conditioning", "ac", "cooling center", "generator", "buy", "purchase", "install"
+    "air conditioning",
+    "ac",
+    "cooling center",
+    "generator",
+    "buy",
+    "purchase",
+    "install",
 ]
-MEDIUM_COST_KEYWORDS = [
-    "fan", "electricity", "cooler", "powered", "air cooler"
-]
+MEDIUM_COST_KEYWORDS = ["fan", "electricity", "cooler", "powered", "air cooler"]
 LOW_COST_KEYWORDS = [
-    "water", "drink", "rest", "shade", "light clothing", "hat", "umbrella",
-    "indoors", "stay inside", "cold shower", "wet towel", "hydration"
+    "water",
+    "drink",
+    "rest",
+    "shade",
+    "light clothing",
+    "hat",
+    "umbrella",
+    "indoors",
+    "stay inside",
+    "cold shower",
+    "wet towel",
+    "hydration",
 ]
 
 GENERAL_ACTION_KEYWORDS = [
-    "drink", "water", "humidity", "stay indoors", "avoid sun", "shade", "rest"
+    "drink",
+    "water",
+    "humidity",
+    "stay indoors",
+    "avoid sun",
+    "shade",
+    "rest",
 ]
 
 
-def text_contains_any(text, keywords):
+def text_contains_any(text: str, keywords: List[str]) -> bool:
     return any(keyword in text for keyword in keywords)
 
 
-def extract_features(solution):
+def extract_features(solution: str) -> Dict[str, Any]:
     text = solution.lower()
 
     features = {
@@ -239,7 +370,8 @@ def extract_features(solution):
     features["category"] = best_category
     return features
 
-def score_by_features(features, temp):
+
+def score_by_features(features: Dict[str, Any], temp: int) -> Dict[str, int]:
     impact = 4
     if features["hydration"]:
         impact += 3
@@ -293,44 +425,93 @@ def score_by_features(features, temp):
     else:
         urgency = 6
 
-    scores = {
+    return {
         "impact": impact,
         "feasibility": feasibility,
         "cost": cost,
         "coverage": coverage,
         "urgency": urgency,
     }
-    return scores
 
-def compute_score(s):
-    cost_adj = 10 - s["cost"]
 
+def compute_score(scores: Dict[str, Any]) -> float:
+    cost_adj = 10 - scores["cost"]
     score = (
-        0.4 * s["impact"] +
-        0.2 * s["feasibility"] +
-        0.2 * s["urgency"] +
-        0.1 * s["coverage"] +
-        0.1 * cost_adj
+        0.4 * scores["impact"]
+        + 0.2 * scores["feasibility"]
+        + 0.2 * scores["urgency"]
+        + 0.1 * scores["coverage"]
+        + 0.1 * cost_adj
     )
     return round(score * 10, 2)
 
 
-def assign_priority(score):
+def assign_priority(score: float) -> str:
     if score >= 75:
         return "High"
-    elif score >= 50:
+    if score >= 50:
         return "Medium"
     return "Low"
 
+
+def get_final_score(result: Dict[str, Any]) -> float:
+    llm_score = result.get("score_llm")
+    if isinstance(llm_score, (int, float)) and llm_score > 0:
+        return float(llm_score)
+    return float(result["score"])
+
+
+current_province = "Ho Chi Minh"
+forecast_time = "2026-04-04 13:00:00"
+groq_api_key = get_groq_key()
+
+generation_models = [
+    "moonshotai/kimi-k2-instruct-0905",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "moonshotai/kimi-k2-instruct",
+]
+judge_model = os.getenv("GROQ_JUDGE_MODEL", "llama-3.1-8b-instant")
+USE_LLM_JUDGE = True
+
+weather = {
+    "temperature": 2,
+    "rain_probability": 5,
+}
+
+prompt = f"""
+In {current_province}, Vietnam at {format_prompt_time(forecast_time)}
+Temperature: {weather['temperature']}C
+Rain Probability: {weather['rain_probability']}%
+
+Generate EXACTLY 5 solutions for civilians.
+
+Return plain text only as a numbered list with exactly 5 items.
+""".strip()
+
+solution_sets = []
+for generation_model in generation_models:
+    print(f"Generating solutions with {generation_model}...", flush=True)
+    try:
+        solution_sets.append(
+            generate_solutions_from_model(groq_api_key, generation_model, prompt)
+        )
+    except Exception as exc:
+        print(f"Generation failed for {generation_model}: {exc}")
+
+if not solution_sets:
+    raise RuntimeError("All generation models failed. No solutions to evaluate.")
+
 results = []
 
-for s in solutions:
-    text = s.get("solution", "")
+for index, solution_set in enumerate(solution_sets, start=1):
+    text = solution_set["raw_solution"]
     features = extract_features(text)
     scores = score_by_features(features, weather["temperature"])
 
     result = {
+        "generator_model": solution_set["model"],
         "solution": text,
+        "solutions": solution_set["solutions"],
         "category": features["category"],
         "features": {
             "hydration": features["hydration"],
@@ -343,37 +524,72 @@ for s in solutions:
             "medium_cost": features["medium_cost"],
             "low_cost": features["low_cost"],
         },
-        **scores
+        **scores,
     }
 
     result["score"] = compute_score(result)
     result["priority"] = assign_priority(result["score"])
 
-    # LLM-as-judge evaluation (optional)
     if USE_LLM_JUDGE:
-        print(f"Judging solution {len(results) + 1}/3...", flush=True)
-        judge = llm_judge_solution(text, weather)
+        print(
+            f"Judging solution set {index}/{len(solution_sets)} with {judge_model}...",
+            flush=True,
+        )
+        judge = llm_judge_solution(
+            groq_api_key,
+            text,
+            weather,
+            judge_model,
+        )
         if judge:
             result["llm_judge"] = judge
-            try:
-                result["score_llm"] = float(judge.get("overall_score", 0))
-            except Exception:
-                result["score_llm"] = 0
-            result["priority_llm"] = judge.get("priority", "Low")
+            if isinstance(judge, dict):
+                try:
+                    result["score_llm"] = float(
+                        judge.get("overall_score")
+                        or judge.get("overallscore")
+                        or 0
+                    )
+                except Exception:
+                    result["score_llm"] = 0
+                result["priority_llm"] = judge.get("priority", "Low")
+            else:
+                result["score_llm"] = None
+                result["priority_llm"] = None
         else:
             result["score_llm"] = None
             result["priority_llm"] = None
 
     results.append(result)
 
-# Sort best → worst using LLM score if available, else rule-based score
 if USE_LLM_JUDGE:
-    results = sorted(results, key=lambda x: (x.get("score_llm") or 0), reverse=True)
+    results = sorted(results, key=get_final_score, reverse=True)
 else:
-    results = sorted(results, key=lambda x: x["score"], reverse=True)
+    results = sorted(results, key=get_final_score, reverse=True)
 
-print("\n" + "="*50)
+for rank, result in enumerate(results, start=1):
+    result["rank"] = rank
+    result["final_score"] = get_final_score(result)
+
+model_ranking = [
+    {
+        "rank": result["rank"],
+        "model": result["generator_model"],
+        "final_score": result["final_score"],
+        "rule_based_score": result["score"],
+        "llm_judge_score": result.get("score_llm"),
+        "priority": result.get("priority_llm") or result["priority"],
+    }
+    for result in results
+]
+
+print("\n" + "=" * 50)
 print("EVALUATION RESULTS")
 print(f"Evaluation Mode: {'LLM Judge' if USE_LLM_JUDGE else 'Rule-Based Scoring'}")
-print("="*50 + "\n")
+print(f"Generator Models: {', '.join(generation_models)}")
+print(f"Judge Model: {judge_model}")
+print("=" * 50 + "\n")
+print("MODEL RANKING")
+print(json.dumps(model_ranking, indent=2, ensure_ascii=False))
+print()
 print(json.dumps(results, indent=2, ensure_ascii=False))

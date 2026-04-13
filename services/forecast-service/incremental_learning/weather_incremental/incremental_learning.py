@@ -338,7 +338,7 @@ EWC_LAMBDA       = 200
 REPLAY_MIX_RATIO = 0.5
 REPLAY_BUDGET    = 10_000
 REPLAY_BUFFER_SIZE = 200_000
-MIN_NEW_SAMPLES  = 100
+MIN_NEW_SAMPLES  = 63
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -859,6 +859,12 @@ def incremental_update(
             table=table
         )
         print(f"  Context rows (from DB): {len(context_df):,}")
+        if context_df.empty:
+            print(
+                f"  [ERROR] No context available. The DB needs at least "
+                f"{ROLLING_BUFFER_ROWS} rows per province before {last_ts}."
+            )
+            return None
 
     # ── 4. Combine, engineer features, encode, scale ─────────────────────
     combined_df = pd.concat([context_df, new_df]).sort_values(
@@ -888,15 +894,15 @@ def incremental_update(
             continue
 
         first_new_pos = int(np.flatnonzero(new_mask.to_numpy())[0])
-        sub_recent = sub.iloc[max(0, first_new_pos - min_history):].copy()
+        # sub_recent = sub.iloc[max(0, first_new_pos - min_history):].copy()
 
-        n = len(sub_recent)
+        n = len(sub)
         cut = max(int(n * cutoff_frac), SEQ_LEN + PRED_LEN)
         if cut >= n:
-            train_parts.append(sub_recent)
+            train_parts.append(sub)
         else:
-            train_parts.append(sub_recent.iloc[:cut])
-            val_parts.append(sub_recent.iloc[max(0, cut - SEQ_LEN):])
+            train_parts.append(sub.iloc[:cut])
+            val_parts.append(sub.iloc[max(0, cut - SEQ_LEN):])
 
     train_new = pd.concat(train_parts).reset_index(drop=True) if train_parts else pd.DataFrame()
     val_new   = pd.concat(val_parts).reset_index(drop=True)   if val_parts   else pd.DataFrame()
@@ -1042,7 +1048,7 @@ def incremental_update(
     print("Saving rolling context …")
 
     rolling_context = (
-        combined_df
+        new_df
         .groupby("province", group_keys=False)
         .apply(lambda g: g.sort_values("timestamp").tail(ROLLING_BUFFER_ROWS))
         .reset_index(drop=True)

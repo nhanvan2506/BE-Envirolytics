@@ -11,6 +11,30 @@ import matplotlib.pyplot as plt
 import warnings
 warnings.filterwarnings("ignore")
 
+VIETNAM_PROVINCES = {
+    "AnGiang": (10.5149, 105.1132), "BaRiaVungTau": (10.5438, 107.1887), "BacLieu": (9.2858, 105.7244),
+    "BacGiang": (21.2951, 106.2008), "BacKan": (22.5844, 105.8333), "BacNinh": (21.1883, 106.0667),
+    "BenTre": (10.2375, 106.3750), "BinhDuong": (11.1667, 106.6667), "BinhDinh": (13.7829, 109.2196),
+    "BinhPhuoc": (11.7516, 106.7231), "BinhThuan": (11.0904, 108.0978), "CaMau": (9.1768, 105.1524),
+    "CaoBang": (22.6657, 106.2579), "CanTho": (10.0452, 105.7469), "DaNang": (16.0471, 108.2062),
+    "DakLak": (12.7100, 108.2377), "DakNong": (12.0041, 107.6941), "DienBien": (21.3870, 103.0159),
+    "DongNai": (10.9500, 106.8167), "DongThap": (10.4938, 105.6889), "GiaLai": (13.8098, 108.1094),
+    "HaGiang": (22.8233, 104.9836), "HaNam": (20.5416, 105.9633), "HaNoi": (21.0285, 105.8542),
+    "HaTinh": (18.3428, 105.9057), "HaiDuong": (20.9399, 106.3307), "HaiPhong": (20.8651, 106.6838),
+    "HauGiang": (9.7795, 105.4616), "HoaBinh": (20.8270, 105.3400), "HoChiMinh": (10.8231, 106.6297),
+    "HungYen": (20.6464, 106.0511), "KhanhHoa": (12.2490, 109.1909), "KienGiang": (10.0128, 105.0809),
+    "KonTum": (14.6612, 107.9947), "LaiChau": (22.3970, 103.4580), "LamDong": (11.9465, 108.4419),
+    "LangSon": (21.8537, 106.7610), "LaoCai": (22.4856, 103.9707), "LongAn": (10.6956, 106.2431),
+    "NamDinh": (20.4339, 106.1773), "NgheAn": (18.7994, 105.6870), "NinhBinh": (20.2500, 105.9750),
+    "NinhThuan": (11.7617, 108.8622), "PhuTho": (21.3264, 105.1340), "PhuYen": (13.1026, 109.0919),
+    "QuangBinh": (17.5000, 106.3333), "QuangNam": (15.5763, 108.0186), "QuangNgai": (15.1211, 108.8049),
+    "QuangNinh": (21.0064, 107.2922), "QuangTri": (16.7500, 107.0833), "SocTrang": (9.5999, 105.9719),
+    "SonLa": (21.3270, 103.9180), "TayNinh": (11.3670, 106.1190), "ThaiBinh": (20.4500, 106.3400),
+    "ThaiNguyen": (21.5943, 105.8480), "ThanhHoa": (19.8075, 105.7764), "ThuaThienHue": (16.4637, 107.5905),
+    "TienGiang": (10.4492, 106.3451), "TraVinh": (9.9472, 106.3422), "TuyenQuang": (21.8143, 105.2143),
+    "VinhLong": (10.2537, 105.9722), "VinhPhuc": (21.3609, 105.5470), "YenBai": (21.7168, 104.8985),
+}
+
 # ============================================================
 # 1. CONFIG
 # ============================================================
@@ -303,6 +327,30 @@ def haversine(lat1, lon1, lat2, lon2):
     return 2 * R * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
 
 
+def reconstruct_absolute_positions(models, X_data, y_data, anchors_data,
+                                   lat_mean, lat_std, lon_mean, lon_std):
+    """Reconstruct absolute real/predicted lat-lon positions for each horizon."""
+    anchor_lat = anchors_data[:, 0] * lat_std + lat_mean
+    anchor_lon = anchors_data[:, 1] * lon_std + lon_mean
+
+    real_positions = []
+    pred_positions = []
+
+    for step, (model_lat, model_lon) in enumerate(models):
+        dlat_pred = model_lat.predict(X_data)
+        dlon_pred = model_lon.predict(X_data)
+
+        real_lat = anchor_lat + y_data[:, :step + 1, 0].sum(axis=1)
+        real_lon = anchor_lon + y_data[:, :step + 1, 1].sum(axis=1)
+        pred_lat = anchor_lat + y_data[:, :step, 0].sum(axis=1) + dlat_pred
+        pred_lon = anchor_lon + y_data[:, :step, 1].sum(axis=1) + dlon_pred
+
+        real_positions.append(np.column_stack([real_lat, real_lon]))
+        pred_positions.append(np.column_stack([pred_lat, pred_lon]))
+
+    return real_positions, pred_positions
+
+
 # ============================================================
 # 8. TRAIN XGBOOST
 # ============================================================
@@ -444,25 +492,17 @@ def evaluate(models, X_test, y_test, anchors_test,
     print(f"  Evaluation — per forecast horizon")
     print(f"{'='*50}")
 
-    # Denormalize anchor positions to degrees once
-    anchor_lat = anchors_test[:, 0] * lat_std + lat_mean   # (N,)
-    anchor_lon = anchors_test[:, 1] * lon_std + lon_mean   # (N,)
+    real_positions, pred_positions = reconstruct_absolute_positions(
+        models, X_test, y_test, anchors_test, lat_mean, lat_std, lon_mean, lon_std
+    )
 
     all_errors = []
-    for step, (model_lat, model_lon) in enumerate(models):
+    for step in range(FUTURE_STEPS):
         hours = (step + 1) * 1
-
-        dlat_pred = model_lat.predict(X_test)   # (N,) predicted delta at this step
-        dlon_pred = model_lon.predict(X_test)   # (N,)
-
-        # Ground-truth absolute position: anchor + cumulative true deltas up to this step
-        real_lat = anchor_lat + y_test[:, :step + 1, 0].sum(axis=1)   # (N,)
-        real_lon = anchor_lon + y_test[:, :step + 1, 1].sum(axis=1)   # (N,)
-
-        # Predicted position: anchor + true past deltas + predicted current delta
-        # (open-loop: only the current step delta is predicted; prior steps use truth)
-        pred_lat = anchor_lat + y_test[:, :step, 0].sum(axis=1) + dlat_pred  # (N,)
-        pred_lon = anchor_lon + y_test[:, :step, 1].sum(axis=1) + dlon_pred  # (N,)
+        real_lat = real_positions[step][:, 0]
+        real_lon = real_positions[step][:, 1]
+        pred_lat = pred_positions[step][:, 0]
+        pred_lon = pred_positions[step][:, 1]
 
         errors = haversine(real_lat, real_lon, pred_lat, pred_lon)
         all_errors.append(errors)
@@ -490,6 +530,90 @@ def evaluate(models, X_test, y_test, anchors_test,
     print("Saved: error_per_horizon.png")
 
     return all_errors
+
+
+def plot_prediction_map_comparison(models, X_data, y_data, anchors_data,
+                                   lat_mean, lat_std, lon_mean, lon_std,
+                                   province_coords=VIETNAM_PROVINCES,
+                                   sample_index=0,
+                                   save_path="vietnam_prediction_map.png"):
+    """
+    Plot a single Vietnam map with one storm route:
+      - last known anchor
+      - ground-truth route across forecast horizons
+      - predicted route across forecast horizons
+      - hour labels at each point
+    """
+    real_positions, pred_positions = reconstruct_absolute_positions(
+        models, X_data, y_data, anchors_data, lat_mean, lat_std, lon_mean, lon_std
+    )
+    anchor_lat = anchors_data[:, 0] * lat_std + lat_mean
+    anchor_lon = anchors_data[:, 1] * lon_std + lon_mean
+
+    province_lats = np.array([coord[0] for coord in province_coords.values()])
+    province_lons = np.array([coord[1] for coord in province_coords.values()])
+    sample_index = int(np.clip(sample_index, 0, len(X_data) - 1))
+
+    fig, ax = plt.subplots(figsize=(10, 16), constrained_layout=True)
+
+    ax.scatter(province_lons, province_lats, s=26, c="#d9d9d9",
+               edgecolors="#8c8c8c", linewidths=0.5, alpha=0.95, zorder=1)
+
+    for name, (lat, lon) in province_coords.items():
+        ax.text(lon, lat, name, fontsize=5.2, color="#666666",
+                ha="center", va="bottom", alpha=0.8, zorder=1)
+
+    route_real_lats = [anchor_lat[sample_index]] + [real_positions[h][sample_index, 0] for h in range(FUTURE_STEPS)]
+    route_real_lons = [anchor_lon[sample_index]] + [real_positions[h][sample_index, 1] for h in range(FUTURE_STEPS)]
+    route_pred_lats = [anchor_lat[sample_index]] + [pred_positions[h][sample_index, 0] for h in range(FUTURE_STEPS)]
+    route_pred_lons = [anchor_lon[sample_index]] + [pred_positions[h][sample_index, 1] for h in range(FUTURE_STEPS)]
+
+    lon_pad = 1.2
+    lat_pad = 1.2
+    all_lons = province_lons.tolist() + route_real_lons + route_pred_lons
+    all_lats = province_lats.tolist() + route_real_lats + route_pred_lats
+    lon_min, lon_max = min(all_lons) - lon_pad, max(all_lons) + lon_pad
+    lat_min, lat_max = min(all_lats) - lat_pad, max(all_lats) + lat_pad
+
+    ax.plot(route_real_lons, route_real_lats, color="#1f77b4",
+            linewidth=2.2, zorder=3, label="Ground Truth")
+    ax.plot(route_pred_lons, route_pred_lats, color="#d62728",
+            linewidth=2.2, linestyle="--", zorder=3, label="Prediction")
+
+    ax.scatter([route_real_lons[0]], [route_real_lats[0]], s=90, c="#111111",
+               marker="o", zorder=4, label="Last Known")
+    ax.scatter(route_real_lons[1:], route_real_lats[1:], s=48, c="#1f77b4", zorder=4)
+    ax.scatter(route_pred_lons[1:], route_pred_lats[1:], s=52, c="#d62728",
+               marker="x", zorder=4)
+
+    for step in range(FUTURE_STEPS):
+        hours = (step + 1) * 6
+        real_lat, real_lon = route_real_lats[step + 1], route_real_lons[step + 1]
+        pred_lat, pred_lon = route_pred_lats[step + 1], route_pred_lons[step + 1]
+        err_km = haversine(real_lat, real_lon, pred_lat, pred_lon)
+
+        ax.plot([real_lon, pred_lon], [real_lat, pred_lat],
+                color="#9e9e9e", linewidth=0.9, linestyle=":", alpha=0.8, zorder=2)
+
+        ax.annotate(f"+{hours}h", xy=(real_lon, real_lat), xytext=(5, 6),
+                    textcoords="offset points", fontsize=8, color="#1f77b4", zorder=5)
+        ax.annotate(f"+{hours}h", xy=(pred_lon, pred_lat), xytext=(5, -12),
+                    textcoords="offset points", fontsize=8, color="#d62728", zorder=5)
+        ax.annotate(f"{err_km:.0f} km", xy=((real_lon + pred_lon) / 2, (real_lat + pred_lat) / 2),
+                    xytext=(0, 0), textcoords="offset points", fontsize=7,
+                    color="#666666", ha="center", zorder=5)
+
+    ax.set_xlim(lon_min, lon_max)
+    ax.set_ylim(lat_min, lat_max)
+    ax.set_xlabel("Longitude (°E)")
+    ax.set_ylabel("Latitude (°N)")
+    ax.grid(True, linewidth=0.4, alpha=0.35)
+    ax.legend(loc="lower left", fontsize=9)
+    ax.set_title("Vietnam Typhoon Route: Ground Truth vs Prediction", fontsize=15)
+
+    plt.savefig(save_path, dpi=180, bbox_inches="tight")
+    plt.close()
+    print(f"Saved: {save_path}")
 
 # ============================================================
 # 9.6  ROUTE COMPARISON PLOT
@@ -706,6 +830,12 @@ if __name__ == "__main__":
     # --- 11.7 Evaluate ---
     all_errors = evaluate(models, X_test, y_test, anchors_test,
                           lat_mean, lat_std, lon_mean, lon_std)
+
+    plot_prediction_map_comparison(
+        models, X_test, y_test, anchors_test,
+        lat_mean, lat_std, lon_mean, lon_std,
+        save_path="vietnam_prediction_map.png",
+    )
     
     plot_route_comparison(
         models, X_test, y_test, anchors_test,
