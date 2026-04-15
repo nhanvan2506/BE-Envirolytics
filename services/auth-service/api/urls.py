@@ -42,7 +42,7 @@ Security:
 
 from django.urls import path
 
-from . import views
+from . import monitoring, views
 
 urlpatterns = [
     # ========================================================================
@@ -197,6 +197,11 @@ urlpatterns = [
         views.get_user_profile,
         name="user-profile-current",
     ),
+    path(
+        "users/me/activity/",
+        views.get_user_activity_summary,
+        name="user-activity-summary",
+    ),
     # ========================================================================
     # USER AVATAR ENDPOINTS
     # ========================================================================
@@ -264,6 +269,67 @@ urlpatterns = [
         "users/<uuid:user_id>/name/",
         views.get_user_name,
         name="user-name",
+    ),
+    path("audit-logs/", views.AuditLogListView.as_view(), name="audit-log-list"),
+    path(
+        "admin/monitoring-summary/",
+        monitoring.AuthMonitoringSummaryView.as_view(),
+        name="auth-monitoring-summary",
+    ),
+    path(
+        "admin/dashboard/summary/",
+        monitoring.AdminDashboardSummaryView.as_view(),
+        name="admin-dashboard-summary",
+    ),
+    path(
+        "admin/users/summary/",
+        monitoring.UserAdministrationSummaryView.as_view(),
+        name="admin-user-administration-summary",
+    ),
+    path(
+        "admin/feedback-moderation/summary/",
+        monitoring.FeedbackModerationSummaryView.as_view(),
+        name="admin-feedback-moderation-summary",
+    ),
+    path(
+        "admin/feedback/summary/",
+        monitoring.FeedbackModerationSummaryView.as_view(),
+        name="admin-feedback-summary-legacy",
+    ),
+    path(
+        "admin/pipelines/",
+        monitoring.PipelineMonitoringSummaryView.as_view(),
+        name="admin-pipeline-monitoring-summary",
+    ),
+    path(
+        "admin/pipelines/summary/",
+        monitoring.PipelineMonitoringSummaryView.as_view(),
+        name="admin-pipeline-monitoring-summary-legacy",
+    ),
+    path(
+        "admin/services/",
+        monitoring.ServiceManagementSummaryView.as_view(),
+        name="admin-service-management-summary",
+    ),
+    path(
+        "admin/services/summary/",
+        monitoring.ServiceManagementSummaryView.as_view(),
+        name="admin-service-management-summary-legacy",
+    ),
+    path(
+        "admin/logs/summary/",
+        monitoring.AdminLogsSummaryView.as_view(),
+        name="admin-logs-summary",
+    ),
+    path(
+        "admin/logs/centralized/",
+        monitoring.AdminCentralizedLogsView.as_view(),
+        name="admin-centralized-logs",
+    ),
+    path(
+        "admin/security/summary/",
+        monitoring.AdminSecuritySummaryView.as_view(),
+        name="admin-security-summary",
     ),
 ]
 

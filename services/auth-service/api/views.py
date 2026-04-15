@@ -1,9 +1,13 @@
 import os
+from datetime import timedelta
 
 from django.conf import settings
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import OpenApiExample, extend_schema, extend_schema_view
 from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -11,9 +15,12 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from .models import User
+from .audit import build_changes, build_instance_snapshot, log_audit_event
+from .models import AuditLog, User
 from .permissions import IsAdmin, IsOwnerOrAdmin
 from .serializers import (
+    AdminUserUpdateSerializer,
+    AuditLogReadSerializer,
     CustomTokenObtainPairSerializer,
     UserCreateSerializer,
     UserReadSerializer,
@@ -132,6 +139,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         """
         Login: Validate credentials, return 200, and set HTTP-only cookies.
         """
+        submitted_username = request.data.get("username")
         response = super().post(request, *args, **kwargs)
 
         if response.status_code == 200:
@@ -154,9 +162,38 @@ class CustomTokenObtainPairView(TokenObtainPairView):
                 full_name=full_name,
             )
 
+            log_audit_event(
+                request=request,
+                actor_id=user_id,
+                action_code="auth.login.success",
+                target_entity="UserSession",
+                target_id=user_id,
+                changes_json={
+                    "username": submitted_username,
+                    "result": {
+                        "before": "anonymous",
+                        "after": "authenticated",
+                    },
+                },
+            )
+
             # Security: Remove sensitive tokens from the JSON body
             del response.data["access"]
             del response.data["refresh"]
+        else:
+            log_audit_event(
+                request=request,
+                action_code="auth.login.failure",
+                target_entity="UserSession",
+                target_id=submitted_username,
+                changes_json={
+                    "username": submitted_username,
+                    "result": {
+                        "before": "anonymous",
+                        "after": "failed",
+                    },
+                },
+            )
 
         return response
 
@@ -208,6 +245,7 @@ def logout(request):
     """
     Logout: Clear all auth cookies.
     """
+    user_id = getattr(request.user, "id", None)
     response = Response(
         {"detail": "Successfully logged out"}, status=status.HTTP_200_OK
     )
@@ -216,6 +254,20 @@ def logout(request):
     cookies_to_delete = ["access_token", "refresh_token", "user_id", "first_name"]
     for cookie in cookies_to_delete:
         response.delete_cookie(cookie, path="/", samesite="Lax")
+
+    log_audit_event(
+        request=request,
+        actor_id=user_id,
+        action_code="auth.logout",
+        target_entity="UserSession",
+        target_id=user_id,
+        changes_json={
+            "result": {
+                "before": "authenticated",
+                "after": "logged_out",
+            },
+        },
+    )
 
     return response
 
@@ -269,6 +321,22 @@ class UserListCreateView(generics.ListCreateAPIView):
             return [AllowAny()]
         return [IsAdmin()]
 
+    def perform_create(self, serializer):
+        created_user = serializer.save()
+        log_audit_event(
+            request=self.request,
+            actor_id=created_user.id,
+            action_code="auth.user.create",
+            target_entity="User",
+            target_id=created_user.id,
+            changes_json={
+                "after": build_instance_snapshot(
+                    created_user,
+                    exclude_fields={"password"},
+                ),
+            },
+        )
+
 
 @extend_schema(
     summary="Retrieve, update, or delete a user (Owner or Admin)",
@@ -287,6 +355,8 @@ class UserRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_serializer_class(self):
         if self.request.method in ["PUT", "PATCH"]:
+            if getattr(self.request.user, "role", None) == User.Role.ADMIN:
+                return AdminUserUpdateSerializer
             return UserUpdateSerializer
         return UserReadSerializer
 
@@ -295,7 +365,32 @@ class UserRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
             return [IsAdmin()]
         # Note: IsOwnerOrAdmin usually requires IsAuthenticated implicitly,
         # but better to be explicit.
-        return [IsAuthenticated, IsOwnerOrAdmin]
+        return [IsAuthenticated(), IsOwnerOrAdmin()]
+
+    def perform_update(self, serializer):
+        user = self.get_object()
+        before_snapshot = build_instance_snapshot(user, exclude_fields={"password"})
+        updated_user = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_user, exclude_fields={"password"})
+        log_audit_event(
+            request=self.request,
+            action_code="auth.user.update",
+            target_entity="User",
+            target_id=updated_user.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance, exclude_fields={"password"})
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="auth.user.delete",
+            target_entity="User",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 @extend_schema(
@@ -319,6 +414,19 @@ class UserProfileUpdateView(generics.RetrieveUpdateAPIView):
 
     def get_object(self):
         return self.request.user
+
+    def perform_update(self, serializer):
+        user = self.get_object()
+        before_snapshot = build_instance_snapshot(user, exclude_fields={"password"})
+        updated_user = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_user, exclude_fields={"password"})
+        log_audit_event(
+            request=self.request,
+            action_code="auth.user.profile.update",
+            target_entity="User",
+            target_id=updated_user.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
 
 
 def _generate_avatar_url(user):
@@ -379,6 +487,99 @@ def get_user_name(request, user_id):
         )
     except User.DoesNotExist:
         return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def get_user_activity_summary(request):
+    """Return the authenticated user's audit activity summary."""
+
+    weekday_labels = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    local_now = timezone.localtime(timezone.now())
+    week_start = (local_now - timedelta(days=local_now.weekday())).replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+    weekly_logs = AuditLog.objects.filter(
+        actor_id=request.user.id,
+        created_at__gte=week_start,
+    ).only("created_at")
+
+    daily_activity_counts = {label: 0 for label in weekday_labels}
+    for created_at in weekly_logs.values_list("created_at", flat=True):
+        day_label = timezone.localtime(created_at).strftime("%a").upper()
+        if day_label in daily_activity_counts:
+            daily_activity_counts[day_label] += 1
+
+    user_logs = AuditLog.objects.filter(actor_id=request.user.id)
+
+    return Response(
+        {
+            "daily_activity": [
+                {"day": label, "count": daily_activity_counts[label]}
+                for label in weekday_labels
+            ],
+            "stats": {
+                "total_events": user_logs.count(),
+                "login_success": user_logs.filter(
+                    action_code="auth.login.success"
+                ).count(),
+                "login_failure": user_logs.filter(
+                    action_code="auth.login.failure"
+                ).count(),
+                "logout": user_logs.filter(action_code="auth.logout").count(),
+            },
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
+class AuditLogListView(generics.ListAPIView):
+    """Allow admins to query and filter audit log records."""
+
+    serializer_class = AuditLogReadSerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        queryset = AuditLog.objects.all().order_by("-created_at")
+        params = self.request.query_params
+
+        actor_id = params.get("actor_id")
+        if actor_id:
+            queryset = queryset.filter(actor_id=actor_id)
+
+        action_code = params.get("action_code")
+        if action_code:
+            queryset = queryset.filter(action_code=action_code)
+
+        service_name = params.get("service_name")
+        if service_name:
+            queryset = queryset.filter(service_name=service_name)
+
+        target_entity = params.get("target_entity")
+        if target_entity:
+            queryset = queryset.filter(target_entity=target_entity)
+
+        target_id = params.get("target_id")
+        if target_id:
+            queryset = queryset.filter(target_id=target_id)
+
+        created_from = params.get("created_from")
+        if created_from:
+            parsed_created_from = parse_datetime(created_from)
+            if parsed_created_from is not None:
+                queryset = queryset.filter(created_at__gte=parsed_created_from)
+
+        created_to = params.get("created_to")
+        if created_to:
+            parsed_created_to = parse_datetime(created_to)
+            if parsed_created_to is not None:
+                queryset = queryset.filter(created_at__lte=parsed_created_to)
+
+        return queryset
 
 
 # ==========================================
@@ -509,4 +710,14 @@ class UserAvatarUploadView(generics.UpdateAPIView):
 
     def perform_update(self, serializer):
         """Save the updated user with new avatar."""
-        serializer.save()
+        user = self.get_object()
+        before_snapshot = build_instance_snapshot(user, include_fields={"avatar_key"})
+        updated_user = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_user, include_fields={"avatar_key"})
+        log_audit_event(
+            request=self.request,
+            action_code="auth.user.avatar.update",
+            target_entity="User",
+            target_id=updated_user.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )

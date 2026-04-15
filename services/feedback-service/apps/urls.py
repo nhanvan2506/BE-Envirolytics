@@ -24,9 +24,9 @@ from drf_spectacular.views import (
 
 
 urlpatterns = [
+    path('' , include('django_prometheus.urls')),
     path('api/feedback/', include('api.urls')),
     path('api/feedback/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('api/feedback/schema/swagger-ui/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/feedback/schema/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
-    
 ]

@@ -18,24 +18,58 @@ from typing import Any, Dict, Optional
 
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import permissions, status, viewsets
+from django.utils.dateparse import parse_datetime
+from rest_framework import generics, permissions, status, viewsets
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import ingestion_service
+from .audit import build_changes, build_instance_snapshot, log_audit_event
 from .authentication import APIKeyAuthentication, MicroserviceJWTAuthentication
-from .models import Air, DataProvider, DataType, Rainfall, Weather
-from .permissions import IsAPIKeyOrAuthenticated
+from .models import Air, AuditLog, DataProvider, DataType, Rainfall, Weather
+from .permissions import IsAPIKeyOrAuthenticated, IsAdmin
 from .serializers import (
     AirSerializer,
+    AuditLogReadSerializer,
     DataProviderSerializer,
     RainfallSerializer,
     WeatherSerializer,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _count_payload_items(payload: Any) -> int:
+    """Return the number of records included in an ingestion payload."""
+    if isinstance(payload, list):
+        return len(payload)
+    if payload in (None, {}):
+        return 0
+    return 1
+
+
+def _build_ingest_changes(
+    *,
+    result: Dict[str, Any],
+    provider_info: Optional[Dict[str, Any]] = None,
+    payload: Any = None,
+    source_url: str | None = None,
+    data_type: str | None = None,
+) -> Dict[str, Any]:
+    """Build audit metadata for ingestion requests."""
+    changes: Dict[str, Any] = {
+        "result": result,
+        "payload_size": _count_payload_items(payload),
+    }
+    if provider_info is not None:
+        changes["provider"] = provider_info
+    if source_url:
+        changes["source_url"] = source_url
+    if data_type:
+        changes["data_type"] = data_type
+    return changes
 
 # ---------------------------------------------------------------------------
 # Health check
@@ -66,6 +100,43 @@ class DataProviderViewSet(viewsets.ModelViewSet):
     queryset = DataProvider.objects.all().order_by("id")
     serializer_class = DataProviderSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    audit_action_prefix = "weather.provider"
+    audit_target_entity = "DataProvider"
+
+    def perform_create(self, serializer):
+        provider = serializer.save()
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.audit_action_prefix}.create",
+            target_entity=self.audit_target_entity,
+            target_id=provider.id,
+            changes_json={"after": build_instance_snapshot(provider)},
+        )
+
+    def perform_update(self, serializer):
+        provider = self.get_object()
+        before_snapshot = build_instance_snapshot(provider)
+        updated_provider = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_provider)
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.audit_action_prefix}.update",
+            target_entity=self.audit_target_entity,
+            target_id=updated_provider.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.audit_action_prefix}.delete",
+            target_entity=self.audit_target_entity,
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 class BaseEnvironmentViewSet(viewsets.ModelViewSet):
@@ -75,6 +146,14 @@ class BaseEnvironmentViewSet(viewsets.ModelViewSet):
     """
 
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    audit_action_prefix = "weather.environment"
+    audit_target_entity = "EnvironmentData"
+
+    def get_audit_action_prefix(self) -> str:
+        return self.audit_action_prefix
+
+    def get_audit_target_entity(self) -> str:
+        return self.audit_target_entity
 
     def get_queryset(self):
         """
@@ -99,8 +178,6 @@ class BaseEnvironmentViewSet(viewsets.ModelViewSet):
 
         if observed_after:
             try:
-                from django.utils.dateparse import parse_datetime
-
                 dt = parse_datetime(observed_after)
                 if dt is not None:
                     qs = qs.filter(observed_at__gte=dt)
@@ -109,8 +186,6 @@ class BaseEnvironmentViewSet(viewsets.ModelViewSet):
 
         if observed_before:
             try:
-                from django.utils.dateparse import parse_datetime
-
                 dt = parse_datetime(observed_before)
                 if dt is not None:
                     qs = qs.filter(observed_at__lte=dt)
@@ -119,20 +194,61 @@ class BaseEnvironmentViewSet(viewsets.ModelViewSet):
 
         return qs
 
+    def perform_create(self, serializer):
+        instance = serializer.save()
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.get_audit_action_prefix()}.create",
+            target_entity=self.get_audit_target_entity(),
+            target_id=instance.id,
+            changes_json={"after": build_instance_snapshot(instance)},
+        )
+
+    def perform_update(self, serializer):
+        instance = self.get_object()
+        before_snapshot = build_instance_snapshot(instance)
+        updated_instance = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_instance)
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.get_audit_action_prefix()}.update",
+            target_entity=self.get_audit_target_entity(),
+            target_id=updated_instance.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code=f"{self.get_audit_action_prefix()}.delete",
+            target_entity=self.get_audit_target_entity(),
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
+
 
 class WeatherViewSet(BaseEnvironmentViewSet):
     queryset = Weather.objects.all().order_by("-observed_at")
     serializer_class = WeatherSerializer
+    audit_action_prefix = "weather.weather"
+    audit_target_entity = "Weather"
 
 
 class AirViewSet(BaseEnvironmentViewSet):
     queryset = Air.objects.all().order_by("-observed_at")
     serializer_class = AirSerializer
+    audit_action_prefix = "weather.air"
+    audit_target_entity = "Air"
 
 
 class RainfallViewSet(BaseEnvironmentViewSet):
     queryset = Rainfall.objects.all().order_by("-observed_at")
     serializer_class = RainfallSerializer
+    audit_action_prefix = "weather.rainfall"
+    audit_target_entity = "Rainfall"
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +306,12 @@ class IngestAPIView(APIView):
         if isinstance(raw, list):
             try:
                 result = ingestion_service.ingest_payload(raw, provider_info=None)
+                log_audit_event(
+                    request=request,
+                    action_code="weather.ingest.generic",
+                    target_entity="IngestionBatch",
+                    changes_json=_build_ingest_changes(result=result, payload=raw),
+                )
                 return Response(result, status=status.HTTP_200_OK)
             except ingestion_service.IngestionError as ie:
                 return Response({"detail": str(ie)}, status=status.HTTP_400_BAD_REQUEST)
@@ -200,6 +322,7 @@ class IngestAPIView(APIView):
 
         data = raw if isinstance(raw, dict) else {}
         provider_info = self._resolve_provider_info(data)
+        provider_id = provider_info.get("id") if isinstance(provider_info, dict) else None
 
         source_url = data.get("source_url")
         payload = data.get("payload", None)
@@ -208,6 +331,17 @@ class IngestAPIView(APIView):
             if source_url:
                 result = ingestion_service.ingest_from_url(
                     source_url, provider_info=provider_info
+                )
+                log_audit_event(
+                    request=request,
+                    action_code="weather.ingest.url",
+                    target_entity="IngestionBatch",
+                    target_id=provider_id,
+                    changes_json=_build_ingest_changes(
+                        result=result,
+                        provider_info=provider_info,
+                        source_url=source_url,
+                    ),
                 )
                 return Response(result, status=status.HTTP_200_OK)
             else:
@@ -223,6 +357,17 @@ class IngestAPIView(APIView):
 
                 result = ingestion_service.ingest_payload(
                     payload, provider_info=provider_info
+                )
+                log_audit_event(
+                    request=request,
+                    action_code="weather.ingest.generic",
+                    target_entity="IngestionBatch",
+                    target_id=provider_id,
+                    changes_json=_build_ingest_changes(
+                        result=result,
+                        provider_info=provider_info,
+                        payload=payload,
+                    ),
                 )
                 return Response(result, status=status.HTTP_200_OK)
         except ingestion_service.IngestionError as ie:
@@ -264,6 +409,7 @@ class _TypedIngestBase(APIView):
         provider_info = self._resolve_provider_info(
             raw if isinstance(raw, dict) else {}
         )
+        provider_id = provider_info.get("id") if isinstance(provider_info, dict) else None
 
         # Normalize to list of records
         if isinstance(raw, dict):
@@ -292,6 +438,18 @@ class _TypedIngestBase(APIView):
         try:
             result = ingestion_service.ingest_payload(
                 payload_data, provider_info=provider_info
+            )
+            log_audit_event(
+                request=request,
+                action_code=f"weather.ingest.{str(self.data_type).lower()}",
+                target_entity="IngestionBatch",
+                target_id=provider_id,
+                changes_json=_build_ingest_changes(
+                    result=result,
+                    provider_info=provider_info,
+                    payload=payload_data,
+                    data_type=str(self.data_type),
+                ),
             )
             return Response(result, status=status.HTTP_200_OK)
         except ingestion_service.IngestionError as ie:
@@ -339,8 +497,17 @@ class MarkSyncView(APIView):
 
     def put(self, request: Request, id: int, *args, **kwargs) -> Response:
         provider = get_object_or_404(DataProvider, pk=id)
+        before_snapshot = build_instance_snapshot(provider)
         provider.last_sync_at = timezone.now()
         provider.save(update_fields=["last_sync_at"])
+        after_snapshot = build_instance_snapshot(provider)
+        log_audit_event(
+            request=request,
+            action_code="weather.provider.mark_sync",
+            target_entity="DataProvider",
+            target_id=provider.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
         return Response(
             {
                 "id": provider.id,
@@ -349,3 +516,48 @@ class MarkSyncView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class AuditLogListView(generics.ListAPIView):
+    """Allow admins to query and filter weather audit logs."""
+
+    serializer_class = AuditLogReadSerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        queryset = AuditLog.objects.all().order_by("-created_at")
+        params = self.request.query_params
+
+        actor_id = params.get("actor_id")
+        if actor_id:
+            queryset = queryset.filter(actor_id=actor_id)
+
+        action_code = params.get("action_code")
+        if action_code:
+            queryset = queryset.filter(action_code=action_code)
+
+        service_name = params.get("service_name")
+        if service_name:
+            queryset = queryset.filter(service_name=service_name)
+
+        target_entity = params.get("target_entity")
+        if target_entity:
+            queryset = queryset.filter(target_entity=target_entity)
+
+        target_id = params.get("target_id")
+        if target_id:
+            queryset = queryset.filter(target_id=target_id)
+
+        created_from = params.get("created_from")
+        if created_from:
+            parsed_created_from = parse_datetime(created_from)
+            if parsed_created_from is not None:
+                queryset = queryset.filter(created_at__gte=parsed_created_from)
+
+        created_to = params.get("created_to")
+        if created_to:
+            parsed_created_to = parse_datetime(created_to)
+            if parsed_created_to is not None:
+                queryset = queryset.filter(created_at__lte=parsed_created_to)
+
+        return queryset

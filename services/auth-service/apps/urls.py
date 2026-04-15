@@ -23,6 +23,7 @@ from drf_spectacular.views import (
 )
 
 urlpatterns = [
+    path("", include("django_prometheus.urls")),
     path("api/auth/", include("api.urls")),
     path("api/auth/schema/", SpectacularAPIView.as_view(), name="schema"),
     path(

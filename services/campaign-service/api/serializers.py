@@ -4,7 +4,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Activity, Attachment, Campaign, Participant
+from .models import Activity, Attachment, AuditLog, Campaign, Participant
 from .utils import (
     calculate_file_hash,
     delete_file_from_s3,
@@ -361,3 +361,22 @@ class AttachmentUploadSerializer(serializers.Serializer):
     def to_representation(self, instance):
         """Return read serializer representation after create."""
         return AttachmentReadSerializer(instance, context=self.context).data
+
+
+class AuditLogReadSerializer(serializers.ModelSerializer):
+    """Read-only serializer for campaign service audit log records."""
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "service_name",
+            "actor_id",
+            "action_code",
+            "target_entity",
+            "target_id",
+            "changes_json",
+            "ip_address",
+            "created_at",
+        ]
+        read_only_fields = fields

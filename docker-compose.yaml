@@ -126,6 +126,42 @@ services:
             timeout: 5s
             retries: 5
 
+    # --- KAFKA (KRaft mode, no Zookeeper) ---
+    kafka:
+        image: apache/kafka:3.9.0
+        container_name: kafka
+        restart: unless-stopped
+        environment:
+            KAFKA_NODE_ID: 1
+            KAFKA_PROCESS_ROLES: broker,controller
+            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+            KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+            KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+            KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+            KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+            KAFKA_NUM_PARTITIONS: 3
+            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+            CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+        volumes:
+            - kafka_data:/var/lib/kafka/data
+        networks:
+            - app-network
+        ports:
+            - '29092:29092'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1',
+                ]
+            interval: 10s
+            timeout: 10s
+            retries: 10
+
     # ==========================================
     # MIGRATION SERVICES (Run once, then exit)
     # ==========================================
@@ -148,8 +184,8 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: iam
         volumes:
             - ./services/auth-service:/app
@@ -179,8 +215,8 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: campaign
         volumes:
             - ./services/campaign-service:/app
@@ -236,8 +272,8 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: feedback
         volumes:
             - ./services/feedback-service:/app
@@ -265,10 +301,10 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
             DB_HOST: weather-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
-            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: weather
             WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
         volumes:
@@ -304,9 +340,16 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
         volumes:
             - ./services/auth-service:/app
             - ./shared:/app/shared
@@ -315,6 +358,101 @@ services:
                 condition: service_healthy
             auth-migrate:
                 condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    auth-audit-consumer:
+        build:
+            context: ./services/auth-service
+            dockerfile: ./Dockerfile
+        container_name: auth-audit-consumer
+        restart: on-failure
+        environment:
+            APP_PORT: 8000
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+        command: python manage.py consume_audit_logs
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+            auth-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    auth-snapshot-cron:
+        build:
+            context: ./services/auth-service
+            dockerfile: ./Dockerfile
+        container_name: auth-snapshot-cron
+        restart: on-failure
+        environment:
+            APP_PORT: 8000
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+            PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+        command: >
+            sh -c "
+            apt-get update && apt-get install -y --no-install-recommends cron &&
+            rm -rf /var/lib/apt/lists/* &&
+            cp /app/crontab /etc/cron.d/auth-snapshot-refresh &&
+            chmod 0644 /etc/cron.d/auth-snapshot-refresh &&
+            crontab /etc/cron.d/auth-snapshot-refresh &&
+            cron -f
+            "
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+            auth-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
         networks:
             - app-network
 
@@ -329,6 +467,7 @@ services:
             APP_PORT: 8001
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            ALLOWED_HOSTS: ${CAMPAIGN_ALLOWED_HOSTS:-localhost,127.0.0.1,campaign-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
             DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
@@ -337,9 +476,12 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: campaign
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
         volumes:
             - ./services/campaign-service:/app
             - ./shared:/app/shared
@@ -348,6 +490,8 @@ services:
                 condition: service_healthy
             campaign-migrate:
                 condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
         networks:
             - app-network
 
@@ -398,9 +542,12 @@ services:
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: feedback
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
         volumes:
             - ./services/feedback-service:/app
             - ./shared:/app/shared
@@ -409,6 +556,8 @@ services:
                 condition: service_healthy
             feedback-migrate:
                 condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
         networks:
             - app-network
 
@@ -429,13 +578,16 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
             DB_HOST: weather-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
-            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
             MINIO_BUCKET_NAME: weather
             SPECTACULAR_SERVER_URL: 'http://localhost'
             WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
         volumes:
             - ./services/weather-service:/app
             - ./shared:/app/shared
@@ -444,6 +596,8 @@ services:
                 condition: service_healthy
             weather-migrate:
                 condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
         networks:
             - app-network
 
@@ -452,6 +606,8 @@ services:
         image: apache/nifi:2.8.0
         container_name: nifi
         restart: unless-stopped
+        profiles:
+            - optional
         environment:
             # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
             - NIFI_WEB_HTTP_PORT=8080
@@ -473,7 +629,7 @@ services:
             - NIFI_JVM_HEAP_MAX=2g
 
             # --- BIẾN MÔI TRƯỜNG WEATHER API ---
-            - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY}
+            - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY:-}
             - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
             - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
             - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:-change-me-in-production}
@@ -530,6 +686,51 @@ services:
             echo 'Done.'; exit 0;"
         restart: 'no'
 
+    # --- PROMETHEUS ---
+    prometheus:
+        image: prom/prometheus:v2.53.3
+        container_name: prometheus
+        restart: unless-stopped
+        command:
+            - '--config.file=/etc/prometheus/prometheus.yml'
+            - '--storage.tsdb.path=/prometheus'
+            - '--storage.tsdb.retention.time=15d'
+            - '--web.enable-lifecycle'
+        volumes:
+            - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+            - prometheus_data:/prometheus
+        ports:
+            - '9090:9090'
+        networks:
+            - app-network
+
+    # --- GRAFANA ---
+    grafana:
+        image: grafana/grafana:11.2.0
+        container_name: grafana
+        restart: unless-stopped
+        environment:
+            GF_SERVER_ROOT_URL: 'http://localhost/grafana/'
+            GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+            GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+            GF_USERS_ALLOW_SIGN_UP: 'false'
+            GF_AUTH_ANONYMOUS_ENABLED: 'true'
+            GF_AUTH_ANONYMOUS_ORG_ROLE: 'Viewer'
+            GF_SECURITY_ALLOW_EMBEDDING: 'true'
+            GF_METRICS_ENABLED: 'true'
+        volumes:
+            - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+            - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+            - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+            - grafana_data:/var/lib/grafana
+        depends_on:
+            - prometheus
+        ports:
+            - '3000:3000'
+        networks:
+            - app-network
+
     # --- NGINX GATEWAY ---
     nginx:
         image: nginx:alpine
@@ -546,6 +747,7 @@ services:
             - campaign-service
             - feedback-service
             - weather-service
+            - grafana
         networks:
             - app-network
 
@@ -561,6 +763,9 @@ volumes:
     forecast_db_data:
     feedback_db_data:
     weather_db_data:
+    kafka_data:
 
     minio_data:
     nifi_data:
+    prometheus_data:
+    grafana_data:

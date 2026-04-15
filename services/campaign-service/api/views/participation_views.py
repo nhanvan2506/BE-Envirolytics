@@ -7,7 +7,9 @@ from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
+from ..audit import build_changes, build_instance_snapshot, log_audit_event
 from ..models import Activity, Participant
 from ..permissions import IsOwnerOrAdmin
 from ..serializers import ParticipantSerializer
@@ -155,12 +157,19 @@ class ActivityParticipantCreateView(generics.CreateAPIView):
         )
         user_email = getattr(request.user, "email", "")
 
-        serializer.save(
+        participant = serializer.save(
             user_id=user_id,
             user_name=user_name,
             user_email=user_email,
             activity_id=activity_pk,
             status="pending",
+        )
+        log_audit_event(
+            request=request,
+            action_code="campaign.participant.create",
+            target_entity="Participant",
+            target_id=participant.id,
+            changes_json={"after": build_instance_snapshot(participant)},
         )
 
         headers = self.get_success_headers(serializer.data)
@@ -191,6 +200,31 @@ class ActivityParticipantRetrieveUpdateDestroyView(
         return Participant.objects.filter(
             activity_id=activity_pk, activity__campaign_id=campaign_id
         ).select_related("activity__campaign")
+
+    def perform_update(self, serializer):
+        participant = self.get_object()
+        before_snapshot = build_instance_snapshot(participant)
+        updated_participant = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_participant)
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.participant.update",
+            target_entity="Participant",
+            target_id=updated_participant.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.participant.delete",
+            target_entity="Participant",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 class ActivityParticipantDetailView(generics.RetrieveAPIView):
@@ -237,3 +271,27 @@ class ActivityParticipantCheckJoinedView(generics.GenericAPIView):
         ).exists()
 
         return Response({"is_joined": is_joined}, status=status.HTTP_200_OK)
+
+
+class MyParticipationSummaryView(APIView):
+    """
+    Return the authenticated user's approved activity participation count.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        user_id = getattr(request.user, "id", None)
+
+        if not user_id:
+            raise ValidationError({"detail": "User information not available from token"})
+
+        participated_activities = Participant.objects.filter(
+            user_id=user_id,
+            status="approved",
+        ).count()
+
+        return Response(
+            {"participated_activities": participated_activities},
+            status=status.HTTP_200_OK,
+        )

@@ -1,0 +1,500 @@
+import time
+from datetime import timedelta, timezone as datetime_timezone
+
+from django.conf import settings
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection
+from django.db.models import Count, F, Max, Q
+from django.utils import timezone
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Activity, Attachment, AuditLog, Campaign, Participant
+from .permissions import IsAdmin
+
+SERVICE_NAME = "campaign-service"
+SERVICE_DOMAIN = "campaign"
+SERVICE_START_TIME = timezone.now()
+TELEMETRY_WARNINGS = []
+PIPELINE_JOB_PLACEHOLDERS = {
+    "queued": None,
+    "running": None,
+    "failed": None,
+    "succeeded": None,
+}
+PIPELINE_ACTIVITY_WINDOW = timedelta(hours=24)
+ACTIVE_CAMPAIGN_STATUSES = ["published", "in_progress"]
+ACTIVE_ACTIVITY_STATUSES = ["open", "in_progress"]
+
+
+def _format_timestamp(value):
+    if value is None:
+        return None
+
+    if timezone.is_naive(value):
+        value = timezone.make_aware(value, datetime_timezone.utc)
+
+    return value.astimezone(datetime_timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+
+def _get_database_dependency():
+    started_at = time.perf_counter()
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception as exc:
+        return {
+            "status": "unhealthy",
+            "latency_ms": None,
+            "error": str(exc),
+        }
+
+    latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+    return {
+        "status": "healthy",
+        "latency_ms": latency_ms,
+    }
+
+
+
+def _get_object_storage_dependency():
+    bucket_name = getattr(settings, "MINIO_BUCKET_CAMPAIGN", None)
+    internal_endpoint = getattr(settings, "MINIO_ENDPOINT_INTERNAL", None)
+
+    if not bucket_name or not internal_endpoint:
+        return {
+            "status": "unknown",
+            "configured": False,
+            "bucket_name": bucket_name,
+            "telemetry_source": "configuration_only",
+        }
+
+    started_at = time.perf_counter()
+    try:
+        from .utils import get_s3_client
+
+        s3_client = get_s3_client()
+        s3_client.head_bucket(Bucket=bucket_name)
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        return {
+            "status": "unhealthy",
+            "configured": True,
+            "bucket_name": bucket_name,
+            "latency_ms": latency_ms,
+            "error": str(exc),
+            "telemetry_source": "head_bucket_probe",
+        }
+
+    latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+    return {
+        "status": "healthy",
+        "configured": True,
+        "bucket_name": bucket_name,
+        "latency_ms": latency_ms,
+        "telemetry_source": "head_bucket_probe",
+    }
+
+
+
+def _count_by_field(model_class, field_name):
+    return {
+        row[field_name]: row["total"]
+        for row in model_class.objects.values(field_name)
+        .annotate(total=Count("id"))
+        .order_by(field_name)
+        if row[field_name] is not None
+    }
+
+
+
+def _count_by_owner_type():
+    return {
+        row["owner_type__model"]: row["total"]
+        for row in Attachment.objects.values("owner_type__model")
+        .annotate(total=Count("id"))
+        .order_by("owner_type__model")
+        if row["owner_type__model"] is not None
+    }
+
+
+
+def _get_latest_domain_update():
+    timestamps = [
+        Campaign.objects.aggregate(value=Max("updated_at"))["value"],
+        Activity.objects.aggregate(value=Max("updated_at"))["value"],
+        Participant.objects.aggregate(value=Max("joined_at"))["value"],
+        Participant.objects.aggregate(value=Max("left_at"))["value"],
+        Attachment.objects.aggregate(value=Max("updated_at"))["value"],
+        AuditLog.objects.aggregate(value=Max("created_at"))["value"],
+    ]
+    available_timestamps = [value for value in timestamps if value is not None]
+    return max(available_timestamps) if available_timestamps else None
+
+
+
+def _build_usage_counters():
+    return {
+        "campaigns": Campaign.objects.count(),
+        "activities": Activity.objects.count(),
+        "participants": Participant.objects.count(),
+        "attachments": Attachment.objects.count(),
+        "audit_logs": AuditLog.objects.count(),
+        "active_campaigns": Campaign.objects.filter(
+            status__in=["published", "in_progress"]
+        ).count(),
+        "open_activities": Activity.objects.filter(status="open").count(),
+        "approved_participants": Participant.objects.filter(status="approved").count(),
+        "soft_deleted_attachments": Attachment.objects.filter(is_deleted=True).count(),
+    }
+
+
+
+def _build_domain_counts():
+    today = timezone.localdate()
+
+    return {
+        "campaigns_by_status": _count_by_field(Campaign, "status"),
+        "campaigns_by_category": _count_by_field(Campaign, "categories"),
+        "activities_by_status": _count_by_field(Activity, "status"),
+        "participants_by_status": _count_by_field(Participant, "status"),
+        "campaign_schedule_state": {
+            "upcoming": Campaign.objects.filter(start_at__gt=today).count(),
+            "active": Campaign.objects.filter(start_at__lte=today, end_at__gte=today).count(),
+            "ended": Campaign.objects.filter(end_at__lt=today).count(),
+        },
+        "activity_schedule_state": {
+            "upcoming": Activity.objects.filter(start_at__gt=today).count(),
+            "active": Activity.objects.filter(start_at__lte=today, end_at__gte=today).count(),
+            "ended": Activity.objects.filter(end_at__lt=today).count(),
+        },
+        "participant_membership_state": {
+            "active": Participant.objects.filter(left_at__isnull=True).count(),
+            "left": Participant.objects.filter(left_at__isnull=False).count(),
+        },
+        "attachments_by_owner_type": _count_by_owner_type(),
+    }
+
+
+
+def _build_recent_pipeline_action_counts(audit_logs):
+    action_counts = {}
+    failure_action_total = 0
+
+    for audit_log in audit_logs:
+        action_code = audit_log.action_code or "unknown"
+        action_counts[action_code] = action_counts.get(action_code, 0) + 1
+
+        normalized_action_code = action_code.lower()
+        if "fail" in normalized_action_code or "error" in normalized_action_code:
+            failure_action_total += 1
+
+    return action_counts, failure_action_total
+
+
+
+def _build_pipeline_visibility():
+    generated_at = timezone.now()
+    window_started_at = generated_at - PIPELINE_ACTIVITY_WINDOW
+    recent_audit_logs = list(
+        AuditLog.objects.filter(created_at__gte=window_started_at)
+        .only("action_code", "created_at")
+        .order_by("-created_at")
+    )
+    recent_action_counts, failure_action_total = _build_recent_pipeline_action_counts(
+        recent_audit_logs
+    )
+
+    pending_participant_approvals = Participant.objects.filter(status="pending").count()
+    active_campaign_total = Campaign.objects.filter(
+        status__in=ACTIVE_CAMPAIGN_STATUSES
+    ).count()
+    active_activity_total = Activity.objects.filter(
+        status__in=ACTIVE_ACTIVITY_STATUSES
+    ).count()
+    running_workload_total = active_campaign_total + active_activity_total
+    successful_action_total = max(len(recent_audit_logs) - failure_action_total, 0)
+    latest_activity_at = recent_audit_logs[0].created_at if recent_audit_logs else None
+
+    pipeline_status = (
+        "active"
+        if recent_audit_logs or pending_participant_approvals or running_workload_total
+        else "idle"
+    )
+
+    return {
+        "status": pipeline_status,
+        "jobs": {
+            "queued": pending_participant_approvals,
+            "running": running_workload_total,
+            "failed": failure_action_total,
+            "succeeded": successful_action_total,
+        },
+        "telemetry": {
+            "configured": True,
+            "source": "audit_logs_and_domain_tables",
+            "activity_window_hours": int(
+                PIPELINE_ACTIVITY_WINDOW.total_seconds() // 3600
+            ),
+            "job_semantics": {
+                "queued": "Pending participant approvals awaiting operational handling.",
+                "running": "Currently active campaigns and activities.",
+                "failed": "Recent audit events with failure-like action codes.",
+                "succeeded": "Recent audit events captured as completed operational actions.",
+            },
+        },
+        "operational_activity": {
+            "window_started_at": _format_timestamp(window_started_at),
+            "window_ended_at": _format_timestamp(generated_at),
+            "recent_events": len(recent_audit_logs),
+            "recent_events_by_action": recent_action_counts,
+            "active_campaigns": active_campaign_total,
+            "active_activities": active_activity_total,
+            "pending_participant_approvals": pending_participant_approvals,
+        },
+        "last_job_at": _format_timestamp(latest_activity_at),
+    }
+
+
+
+def _build_placeholder_pipeline_visibility():
+    return {
+        "status": "unknown",
+        "jobs": dict(PIPELINE_JOB_PLACEHOLDERS),
+        "telemetry": {
+            "configured": False,
+            "source": "placeholder",
+        },
+        "last_job_at": None,
+    }
+
+
+
+def _build_orphan_attachment_indicators():
+    campaign_owner_type = ContentType.objects.get_for_model(Campaign)
+    activity_owner_type = ContentType.objects.get_for_model(Activity)
+
+    campaign_orphans = Attachment.objects.filter(owner_type=campaign_owner_type).exclude(
+        owner_id__in=Campaign.objects.values_list("id", flat=True)
+    )
+    activity_orphans = Attachment.objects.filter(owner_type=activity_owner_type).exclude(
+        owner_id__in=Activity.objects.values_list("id", flat=True)
+    )
+    unknown_owner_type_count = Attachment.objects.exclude(
+        owner_type_id__in=[campaign_owner_type.id, activity_owner_type.id]
+    ).count()
+
+    return {
+        "campaign_owner_missing": campaign_orphans.count(),
+        "activity_owner_missing": activity_orphans.count(),
+        "unknown_owner_type": unknown_owner_type_count,
+        "total": campaign_orphans.count()
+        + activity_orphans.count()
+        + unknown_owner_type_count,
+    }
+
+
+
+def _build_data_quality():
+    orphan_attachments = _build_orphan_attachment_indicators()
+    invalid_campaign_date_ranges = Campaign.objects.filter(start_at__gt=F("end_at")).count()
+    invalid_activity_date_ranges = Activity.objects.filter(start_at__gt=F("end_at")).count()
+    over_capacity_activities = Activity.objects.annotate(
+        approved_participants=Count(
+            "participants",
+            filter=Q(participants__status="approved"),
+            distinct=True,
+        )
+    ).filter(approved_participants__gt=F("max_participants")).count()
+    attachments_missing_hash = Attachment.objects.filter(
+        Q(file_hash__isnull=True) | Q(file_hash="")
+    ).count()
+
+    blocking_indicator_total = (
+        invalid_campaign_date_ranges
+        + invalid_activity_date_ranges
+        + over_capacity_activities
+        + orphan_attachments["total"]
+    )
+    data_quality_status = "healthy" if blocking_indicator_total == 0 else "degraded"
+
+    return {
+        "status": data_quality_status,
+        "indicators": {
+            "invalid_campaign_date_ranges": invalid_campaign_date_ranges,
+            "invalid_activity_date_ranges": invalid_activity_date_ranges,
+            "over_capacity_activities": over_capacity_activities,
+            "orphan_attachments": orphan_attachments,
+            "attachments_missing_hash": attachments_missing_hash,
+        },
+        "telemetry": {
+            "source": "database_aggregations",
+            "unavailable_metrics": [
+                {
+                    "code": "storage_integrity_telemetry_unavailable",
+                    "message": "Live attachment integrity telemetry is not configured in this service.",
+                }
+            ],
+        },
+    }
+
+
+
+def _build_placeholder_usage_counters():
+    return {
+        "campaigns": None,
+        "activities": None,
+        "participants": None,
+        "attachments": None,
+        "audit_logs": None,
+        "active_campaigns": None,
+        "open_activities": None,
+        "approved_participants": None,
+        "soft_deleted_attachments": None,
+    }
+
+
+
+def _build_placeholder_domain_counts():
+    return {
+        "campaigns_by_status": {},
+        "campaigns_by_category": {},
+        "activities_by_status": {},
+        "participants_by_status": {},
+        "campaign_schedule_state": {
+            "upcoming": None,
+            "active": None,
+            "ended": None,
+        },
+        "activity_schedule_state": {
+            "upcoming": None,
+            "active": None,
+            "ended": None,
+        },
+        "participant_membership_state": {
+            "active": None,
+            "left": None,
+        },
+        "attachments_by_owner_type": {},
+    }
+
+
+
+def _build_placeholder_data_quality():
+    return {
+        "status": "unknown",
+        "indicators": {
+            "invalid_campaign_date_ranges": None,
+            "invalid_activity_date_ranges": None,
+            "over_capacity_activities": None,
+            "orphan_attachments": {
+                "campaign_owner_missing": None,
+                "activity_owner_missing": None,
+                "unknown_owner_type": None,
+                "total": None,
+            },
+            "attachments_missing_hash": None,
+        },
+        "telemetry": {
+            "source": "placeholder",
+            "unavailable_metrics": [
+                {
+                    "code": "data_quality_aggregation_unavailable",
+                    "message": "Data quality indicators are unavailable until database aggregation succeeds.",
+                }
+            ],
+        },
+    }
+
+
+
+def _build_monitoring_sections():
+    return {
+        "usage_counters": _build_usage_counters(),
+        "domain_counts": _build_domain_counts(),
+        "pipelines": _build_pipeline_visibility(),
+        "data_quality": _build_data_quality(),
+        "last_updated_at": _get_latest_domain_update(),
+    }
+
+
+
+class MonitoringSummaryView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        generated_at = timezone.now()
+        database_dependency = _get_database_dependency()
+        object_storage_dependency = _get_object_storage_dependency()
+        errors = []
+        warnings = list(TELEMETRY_WARNINGS)
+        usage_counters = _build_placeholder_usage_counters()
+        domain_counts = _build_placeholder_domain_counts()
+        pipelines = _build_placeholder_pipeline_visibility()
+        data_quality = _build_placeholder_data_quality()
+        last_updated_at = None
+        summary_status = "healthy"
+
+        if database_dependency["status"] != "healthy":
+            summary_status = "unhealthy"
+            errors.append(
+                {
+                    "code": "database_unavailable",
+                    "message": "Database health check failed for the monitoring summary endpoint.",
+                }
+            )
+        else:
+            try:
+                monitoring_sections = _build_monitoring_sections()
+                usage_counters = monitoring_sections["usage_counters"]
+                domain_counts = monitoring_sections["domain_counts"]
+                pipelines = monitoring_sections["pipelines"]
+                data_quality = monitoring_sections["data_quality"]
+                last_updated_at = monitoring_sections["last_updated_at"]
+                if data_quality["status"] == "degraded":
+                    summary_status = "degraded"
+            except Exception as exc:
+                summary_status = "degraded"
+                errors.append(
+                    {
+                        "code": "summary_aggregation_failed",
+                        "message": str(exc),
+                    }
+                )
+
+        uptime_seconds = max(int((generated_at - SERVICE_START_TIME).total_seconds()), 0)
+        response_data = {
+            "service_name": SERVICE_NAME,
+            "service_identity": {
+                "service_name": SERVICE_NAME,
+                "service_domain": SERVICE_DOMAIN,
+                "service_version": None,
+            },
+            "status": summary_status,
+            "health": {
+                "status": summary_status,
+                "dependencies": {
+                    "database": database_dependency,
+                    "object_storage": object_storage_dependency,
+                },
+            },
+            "uptime": {
+                "uptime_seconds": uptime_seconds,
+                "started_at": _format_timestamp(SERVICE_START_TIME),
+                "source": "process_start_time_approximation",
+            },
+            "usage_counters": usage_counters,
+            "domain_counts": domain_counts,
+            "pipelines": pipelines,
+            "data_quality": data_quality,
+            "issues": {
+                "errors": errors,
+                "warnings": warnings,
+            },
+            "last_updated_at": _format_timestamp(last_updated_at),
+            "generated_at": _format_timestamp(generated_at),
+        }
+        return Response(response_data)

@@ -34,16 +34,33 @@ class Feedback(models.Model):
             ("pending", "Pending"),
             ("approved", "Approved"),
             ("rejected", "Rejected"),
-            ("canceled", "Canceled")
+            ("canceled", "Canceled"),
+            ("hidden", "Hidden"),
         ],
         default="pending"
     )
     location_code = models.IntegerField()
     moderation_reason = models.TextField(blank=True, null=True)
     moderation_by = models.UUIDField(blank=True, null=True)
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
     moderated_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["status", "is_deleted"]),
+            models.Index(fields=["author_id", "is_deleted"]),
+        ]
+
+    def soft_delete(self, user_id):
+        self.is_deleted = True
+        self.deleted_at = timezone.now()
+        self.deleted_by_id = user_id
+        self.save(update_fields=["is_deleted", "deleted_at", "deleted_by_id", "updated_at"])
     
 class Attachment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid7)
@@ -111,3 +128,33 @@ class FeedbackComment(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+
+
+class AuditLog(models.Model):
+    """Immutable audit log entry for sensitive feedback service events."""
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    service_name = models.CharField(
+        max_length=100,
+        default="feedback-service",
+        editable=False,
+    )
+    actor_id = models.UUIDField(null=True, blank=True, db_index=True)
+    action_code = models.CharField(max_length=100, db_index=True)
+    target_entity = models.CharField(max_length=100, db_index=True)
+    target_id = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    changes_json = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["service_name", "-created_at"]),
+            models.Index(fields=["actor_id", "-created_at"]),
+            models.Index(fields=["action_code", "-created_at"]),
+            models.Index(fields=["target_entity", "target_id"]),
+        ]
+
+    def __str__(self):
+        return f"{self.service_name}:{self.action_code}:{self.target_entity}:{self.target_id}"

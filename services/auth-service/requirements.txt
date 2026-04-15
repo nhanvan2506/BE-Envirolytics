@@ -6,6 +6,8 @@ psycopg2-binary
 uuid6
 djangorestframework-simplejwt
 drf-spectacular
+django-prometheus
 boto3
 Pillow
+confluent-kafka
 gunicorn

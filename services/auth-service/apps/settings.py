@@ -38,6 +38,7 @@ ALLOWED_HOSTS.extend(["auth-service", "auth-service:8000", "*"])
 # Application definition
 
 INSTALLED_APPS = [
+    "django_prometheus",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -118,6 +119,7 @@ MINIO_BUCKET_IAM = env("MINIO_BUCKET_IAM", default="iam")
 AUTH_USER_MODEL = "api.User"
 
 MIDDLEWARE = [
+    "django_prometheus.middleware.PrometheusBeforeMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -126,6 +128,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "django_prometheus.middleware.PrometheusAfterMiddleware",
 ]
 
 ROOT_URLCONF = "apps.urls"
@@ -230,6 +233,11 @@ CSRF_TRUSTED_ORIGINS = [
     "https://www.envirolytics.app",
     "https://api.envirolytics.app",
 ]
+
+# ============================================================================
+# Monitoring Configuration
+# ============================================================================
+PROMETHEUS_URL = env("PROMETHEUS_URL", default="http://prometheus:9090")
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)

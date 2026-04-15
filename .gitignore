@@ -2,6 +2,7 @@
 venv/
 env/
 .venv/
+.smoke-admin.cookies
 ENV/
 
 # Python caches

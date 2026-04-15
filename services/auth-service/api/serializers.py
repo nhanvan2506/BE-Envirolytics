@@ -21,7 +21,7 @@ import boto3
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from .models import User
+from .models import AuditLog, User
 from django.conf import settings
 
 # ============================================================================
@@ -108,6 +108,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         data["first_name"] = self.user.first_name
         data["last_name"] = self.user.last_name
         data["id"] = self.user.id
+        data["role"] = self.user.role
         if self.user.avatar_key:
             data["avatar_url"] = (
                 f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{self.user.avatar_key}"
@@ -206,6 +207,26 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             "last_name",
             "phone",
             "region_id",
+        ]
+
+
+class AdminUserUpdateSerializer(serializers.ModelSerializer):
+    """
+    Admin User Update Serializer.
+
+    Extends the standard profile update fields with role and status management
+    for administrative user maintenance workflows.
+    """
+
+    class Meta:
+        model = User
+        fields = [
+            "first_name",
+            "last_name",
+            "phone",
+            "region_id",
+            "role",
+            "status",
         ]
 
 
@@ -404,6 +425,8 @@ class UserReadSerializer(serializers.ModelSerializer):
             "last_name",
             "phone",
             "region_id",
+            "role",
+            "status",
             "avatar_url",
             "created_at",
             "updated_at",
@@ -439,3 +462,22 @@ class UserReadSerializer(serializers.ModelSerializer):
         if obj.avatar_key:
             return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{obj.avatar_key}"
         return None
+
+
+class AuditLogReadSerializer(serializers.ModelSerializer):
+    """Read-only serializer for audit log records."""
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "service_name",
+            "actor_id",
+            "action_code",
+            "target_entity",
+            "target_id",
+            "changes_json",
+            "ip_address",
+            "created_at",
+        ]
+        read_only_fields = fields
