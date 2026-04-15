@@ -17,6 +17,7 @@ services:
       DB_PASSWORD: forecast_password
 
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CELERY_BROKER_URL: redis://forecast-redis:6379/0
     depends_on:
       forecast-db:
         condition: service_healthy
@@ -27,6 +28,8 @@ services:
     networks:
       - forecast-net
     restart: unless-stopped
+    volumes:
+      - ./models:/app/models
 
   forecast-db:
     image: postgres:17-alpine
@@ -118,6 +121,81 @@ services:
       interval: 30s
       timeout: 10s
       retries: 10
+  redis:
+    image: redis:7-alpine
+    container_name: forecast-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - forecast-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: forecast-celery-worker
+    command: python -m celery -A forecast_project worker --loglevel=info
+    environment:
+      DEBUG: "True"
+      DB_HOST: forecast-db
+      DB_PORT: 5432
+      DB_NAME: forecast_db
+      DB_USER: forecast_user
+      DB_PASSWORD: forecast_password
+
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+      CELERY_BROKER_URL: redis://forecast-redis:6379/0
+    depends_on:
+      forecast-db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      nifi:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      - forecast-net
+    restart: unless-stopped
+    volumes:
+      - ./models:/app/models
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: forecast-celery-beat
+    command: python -m celery -A forecast_project beat --loglevel=info
+    environment:
+      DEBUG: "True"
+      DB_HOST: forecast-db
+      DB_PORT: 5432
+      DB_NAME: forecast_db
+      DB_USER: forecast_user
+      DB_PASSWORD: forecast_password
+
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+      CELERY_BROKER_URL: redis://forecast-redis:6379/0
+    depends_on:
+      forecast-db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      nifi:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      - forecast-net
+    restart: unless-stopped
+    volumes:
+      - ./models:/app/models
 
 networks:
   forecast-net:
@@ -132,12 +210,7 @@ volumes:
     # Để trống thế này giúp Docker tự động copy các file cấu hình mặc định (nifi.properties...) 
     # từ image vào volume trong lần chạy đầu tiên.
   forecast-service_nifi_state:
-    external: true
   forecast-service_nifi-database:
-    external: true
   forecast-service_nifi-flowfile:
-    external: true
   forecast-service_nifi-content:
-    external: true
   forecast-service_nifi-provenance:
-    external: true
