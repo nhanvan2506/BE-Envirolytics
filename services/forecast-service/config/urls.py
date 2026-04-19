@@ -3,7 +3,7 @@ from django.http import JsonResponse
 from django.urls import path
 
 from api.views import predict
-from deep_learning.api.views import ForecastAPIView
+# from deep_learning.api.views import ForecastAPIView
 
 
 def home(request):
@@ -23,7 +23,6 @@ def home(request):
 
 urlpatterns = [
     path("", home, name="home"),
-    path("api/forecast/", ForecastAPIView.as_view(), name="forecast-weather"),
     path("admin/", admin.site.urls),
-    path("predict/", predict, name="predict"),
+    path("api/forecast/", predict, name="predict"),
 ]

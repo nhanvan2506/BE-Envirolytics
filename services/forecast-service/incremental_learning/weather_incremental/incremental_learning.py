@@ -11,6 +11,9 @@ import random
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import warnings
+from datetime import datetime
+import glob
+
 warnings.filterwarnings("ignore")
 
 # ── Database configuration (read from environment variables) ─────────────────
@@ -44,10 +47,37 @@ PIPELINE_COLUMNS = [
 ]
 
 # ── File paths (only for model / replay buffer; data now comes from DB) ──────
-MODEL_PATH         = os.environ.get("MODEL_PATH",         "incremental_gcn_st_lstm_rolling.pt")
-REPLAY_BUFFER_PATH = os.environ.get("REPLAY_BUFFER_PATH", "replay_buffer.pt")
-NEW_MODEL_PATH     = os.environ.get("NEW_MODEL_PATH",     "new_incremental_gcn_st_lstm_rolling.pt")
-RESULT_REPLAY_BUFFER_PATH = os.environ.get("RESULT_REPLAY_BUFFER_PATH", "replay_buffer_updated.pt")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+MODELS_DIR = os.path.join(BASE_DIR, "models")
+BUFFERS_DIR = os.path.join(BASE_DIR, "buffers")
+
+os.makedirs(MODELS_DIR, exist_ok=True)
+os.makedirs(BUFFERS_DIR, exist_ok=True)
+
+def get_latest_model_path():
+    files = glob.glob(os.path.join(MODELS_DIR, "new_incremental_gcn_st_lstm_rolling_*.pt"))
+    files += glob.glob(os.path.join(MODELS_DIR, "model_*.pt"))
+    latest_alias = os.path.join(MODELS_DIR, "latest.pt")
+    if os.path.exists(latest_alias):
+        files.append(latest_alias)
+    print("[DEBUG] Model files:", files)
+    return max(files, key=os.path.getmtime) if files else None
+
+def get_latest_replay_buffer():
+    files = glob.glob(os.path.join(BUFFERS_DIR, "replay_buffer_*.pt"))
+    legacy_buffer = os.path.join(BUFFERS_DIR, "replay_buffer.pt")
+    if os.path.exists(legacy_buffer):
+        files.append(legacy_buffer)
+    print("[DEBUG] Buffer files:", files)
+    return max(files, key=os.path.getmtime) if files else None
+
+MODEL_PATH = os.environ.get("MODEL_PATH") or get_latest_model_path()
+REPLAY_BUFFER_PATH = os.environ.get("REPLAY_BUFFER_PATH") or get_latest_replay_buffer()
+
+model_date_version = datetime.now().strftime("%Y-%m-%d")
+NEW_MODEL_PATH = os.environ.get("NEW_MODEL_PATH",os.path.join(MODELS_DIR, f"new_incremental_gcn_st_lstm_rolling_{model_date_version}.pt"))
+RESULT_REPLAY_BUFFER_PATH = os.environ.get("RESULT_REPLAY_BUFFER_PATH", os.path.join(BUFFERS_DIR, f"replay_buffer_{model_date_version}.pt"))
 
 DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
 SEQ_LEN      = 24
@@ -625,19 +655,6 @@ RAIN_CLASS_LABELS = ["No Rain", "Light Rain", "Heavy Rain"]
 def evaluation(province_name: str,
                model_path: str = NEW_MODEL_PATH,
                table: str = WEATHER_TABLE):
-    """
-    Evaluate the incremental model on the latest available window for a given
-    province, then plot Ground Truth vs Prediction.
-
-    Parameters
-    ----------
-    province_name : str
-        Exact province name as stored in the DB (e.g. "HaNoi").
-    model_path    : str
-        Path to the saved model checkpoint (.pt file).
-    table         : str
-        DB table to query (default: WEATHER_TABLE).
-    """
     # ── 1. Load checkpoint ────────────────────────────────────────────────
     print(f"\n[Evaluation] Province: {province_name}")
     ckpt       = torch.load(model_path, map_location=DEVICE, weights_only=False)
@@ -771,8 +788,15 @@ def evaluation(province_name: str,
     ax3.legend(loc="upper right", fontsize=9)
     ax3.grid(True, linestyle=":", alpha=0.6)
 
-    plt.savefig(f"evaluation_{province_name}.png", dpi=150, bbox_inches="tight")
-    print(f"  Plot saved → evaluation_{province_name}.png")
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    IMAGES_DIR = os.path.join(BASE_DIR, "images")
+
+    os.makedirs(IMAGES_DIR, exist_ok=True)
+
+    save_path = os.path.join(IMAGES_DIR, f"evaluation_{province_name}.png")
+
+    plt.savefig(save_path, dpi=150, bbox_inches="tight")
+    print(f"  Plot saved → {save_path}")
     plt.show()
 
 
@@ -830,6 +854,7 @@ def incremental_update(
     # ── 2. Query new data from DB ────────────────────────────────────────
     print(f"Querying new data from DB ({DB_HOST}/{DB_NAME}) …")
     new_df = load_weather_from_db(after_ts=last_ts, table=table)
+    new_df = new_df[new_df["province"].notna()] 
 
     if new_df.empty:
         print("No new data found in DB. Skipping update.")
@@ -839,18 +864,24 @@ def incremental_update(
     print(f"  New rows: {len(new_df):,}  ({last_ts} → {new_end_ts})")
 
     # ── 3. Load context rows (last SEQ_LEN per province up to last_ts) ──
-    # These rows are only needed so the sliding-window dataset can form
-    # complete (seq_len, pred_len) windows at the boundary.
-    # print("Loading context rows from DB …")
-    # context_df = load_context_from_db(last_ts=last_ts, seq_len=SEQ_LEN, table=table)
-    # print(f"  Context rows: {len(context_df):,}")
     print("Loading rolling context …")
     context_dict = ckpt.get("rolling_context")
 
     if context_dict is not None:
         context_df = pd.DataFrame(context_dict)
         context_df["timestamp"] = pd.to_datetime(context_df["timestamp"])
+        if "province" not in context_df.columns:  
+            print("  [WARN] Rolling context missing 'province' column (pandas 2.0 bug) → falling back to DB")
+            context_df = load_context_from_db(
+                last_ts=last_ts,
+                seq_len=ROLLING_BUFFER_ROWS,
+                table=table
+            )
+            print(f"  Context rows (from DB): {len(context_df):,}")
+        else:
+            print(f"  Rolling context rows (from checkpoint): {len(context_df):,}")
         print(f"  Rolling context rows (from checkpoint): {len(context_df):,}")
+        print("context_df columns 3:", context_df.columns.tolist())
     else:
         print("  No rolling context found → fallback to DB")
         context_df = load_context_from_db(
@@ -859,29 +890,45 @@ def incremental_update(
             table=table
         )
         print(f"  Context rows (from DB): {len(context_df):,}")
+        print("context_df columns 1:", context_df.columns.tolist())
         if context_df.empty:
             print(
                 f"  [ERROR] No context available. The DB needs at least "
                 f"{ROLLING_BUFFER_ROWS} rows per province before {last_ts}."
             )
             return None
+    
+    print("context_df columns 2:", context_df.columns.tolist())
 
     # ── 4. Combine, engineer features, encode, scale ─────────────────────
+    raw_combined = pd.concat([context_df, new_df]).sort_values(
+        ["province", "timestamp"]
+    ).reset_index(drop=True)
     combined_df = pd.concat([context_df, new_df]).sort_values(
         ["province", "timestamp"]
     ).reset_index(drop=True)
+    print("context_df columns:", context_df.columns.tolist())
+    print(f"  [DEBUG] After concat: {len(combined_df):,} rows | "
+      f"context provinces: {context_df['province'].nunique()} | "
+      f"context sample provinces: {list(context_df['province'].unique()[:3])}")
+    print(f"  [DEBUG] le.classes_ sample: {list(le.classes_[:3])}")
 
     combined_df = add_time_features(combined_df)
-
+    print(f"  [DEBUG] After add_time_features: {len(combined_df):,} rows")
+    combined_df = combined_df[combined_df["province"].notna()]
+    print(f"  [DEBUG] After notna filter: {len(combined_df):,} rows")
     unknown = set(combined_df["province"].unique()) - set(le.classes_)
     if unknown:
         print(f"[WARN] Unknown provinces dropped: {unknown}")
-        combined_df = combined_df[~combined_df["province"].isin(unknown)]
+        combined_df = combined_df[~combined_df["province"].isin(unknown)]    
+    print(f"  [DEBUG] After unknown filter: {len(combined_df):,} rows")
 
     combined_df["province_id"] = le.transform(combined_df["province"])
+    print(f"  [DEBUG] After le.transform: {len(combined_df):,} rows")
 
     combined_df = scale_new_data(combined_df, scalers, features)
-
+    print(f"  [DEBUG] After scaling: {len(combined_df):,} rows, "
+      f"rows/province: {len(combined_df)/combined_df['province_id'].nunique():.0f}")
     # Build train/val split per province while retaining enough historical
     # context to form boundary windows across `last_ts`.
     cutoff_frac = 0.8
@@ -894,20 +941,24 @@ def incremental_update(
             continue
 
         first_new_pos = int(np.flatnonzero(new_mask.to_numpy())[0])
-        # sub_recent = sub.iloc[max(0, first_new_pos - min_history):].copy()
+        sub_recent = sub.iloc[max(0, first_new_pos - min_history):].copy()
 
-        n = len(sub)
+        n = len(sub_recent)
         cut = max(int(n * cutoff_frac), SEQ_LEN + PRED_LEN)
         if cut >= n:
-            train_parts.append(sub)
+            train_parts.append(sub_recent)
         else:
-            train_parts.append(sub.iloc[:cut])
-            val_parts.append(sub.iloc[max(0, cut - SEQ_LEN):])
+            train_parts.append(sub_recent.iloc[:cut])
+            val_parts.append(sub_recent.iloc[max(0, cut - SEQ_LEN):])
 
     train_new = pd.concat(train_parts).reset_index(drop=True) if train_parts else pd.DataFrame()
     val_new   = pd.concat(val_parts).reset_index(drop=True)   if val_parts   else pd.DataFrame()
+    print("train_new rows:", len(train_new))
+    print("val_new rows:", len(val_new))
+    print("province_id unique:", train_new["province_id"].nunique())
 
     new_train_ds = WeatherDataset(train_new, features)
+    print(f"  Total new training samples: {len(new_train_ds):,}")
     if len(new_train_ds) < MIN_NEW_SAMPLES:
         print(f"Only {len(new_train_ds)} new training samples — below threshold "
               f"({MIN_NEW_SAMPLES}). Skipping update.")
@@ -1048,9 +1099,10 @@ def incremental_update(
     print("Saving rolling context …")
 
     rolling_context = (
-        new_df
+        raw_combined
+        .sort_values(["province", "timestamp"])
         .groupby("province", group_keys=False)
-        .apply(lambda g: g.sort_values("timestamp").tail(ROLLING_BUFFER_ROWS))
+        .tail(ROLLING_BUFFER_ROWS)
         .reset_index(drop=True)
     )
 
@@ -1066,7 +1118,7 @@ def incremental_update(
         "hidden_dim":         hidden_dim,
         "last_trained_until": str(new_end_ts),
         "canary_proof":       canary_proof,
-        "rolling_context": rolling_context.to_dict(orient="list"), # add new rolling context to checkpoint
+        "rolling_context": rolling_context.to_dict(orient="records"), 
     }, save_model_path)
 
     print(f"\nDone. Model updated through {new_end_ts}.")
@@ -1078,7 +1130,18 @@ def incremental_update(
 # ═════════════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
-    verify_training_cutoff(MODEL_PATH, strict=True)
+    print("\n===== PATH INFO =====")
+    print("[INFO] MODEL_PATH:", MODEL_PATH)
+    print("[INFO] NEW_MODEL_PATH:", NEW_MODEL_PATH)
+    print("[INFO] REPLAY_BUFFER_PATH:", REPLAY_BUFFER_PATH)
+    print("[INFO] RESULT_REPLAY_BUFFER_PATH:", RESULT_REPLAY_BUFFER_PATH)
+    print("=====================\n")
+
+    if MODEL_PATH:
+        print(f"[INFO] Loading model: {MODEL_PATH}")
+        verify_training_cutoff(MODEL_PATH, strict=True)
+    else:
+        print("[INFO] No existing model → training from scratch")
 
     updated = incremental_update(
         model_path=MODEL_PATH,
