@@ -13,7 +13,7 @@ def home(request):
             "status": "healthy",
             "message": "API is running. Use POST /api/forecast/ for prediction.",
             "endpoints": {
-                "forecast": "/api/forecast/",
+                "forecast": "/api/forecast/weather/",
                 "air_forecast": "/api/forecast/air/",
                 "docs": "/api/schema/swagger-ui/",
             },
@@ -25,6 +25,6 @@ def home(request):
 urlpatterns = [
     path("", home, name="home"),
     path("admin/", admin.site.urls),
-    path("api/forecast/", predict, name="predict"),
+    path("api/forecast/weather/", predict, name="predict"),
     path("api/forecast/air/", predict_air, name="predict-air"),
 ]

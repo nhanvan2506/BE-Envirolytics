@@ -5,7 +5,7 @@ import time
 import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List
-
+import sqlalchemy
 import requests
 from dotenv import load_dotenv
 
