@@ -6,6 +6,7 @@ import lightgbm as lgb
 import joblib
 import warnings
 import os
+from pathlib import Path
 warnings.filterwarnings("ignore")
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -22,8 +23,18 @@ DB_PASSWORD = os.environ.get("DB_PASSWORD", "forecast_password")
 AQI_TABLE = os.environ.get("AQI_TABLE", "air_quality_data")
 
 # ── File paths (model / checkpoint only — data now comes from DB) ─────────
-MODEL_INPUT_PATH  = os.environ.get("MODEL_INPUT_PATH",  "incremental_lightgbm_aqi_models.joblib")
-MODEL_OUTPUT_PATH = os.environ.get("MODEL_OUTPUT_PATH", "new_incremental_lightgbm_aqi_models.joblib")
+AIR_INCREMENTAL_DIR = Path(__file__).resolve().parent
+MODEL_DIR = Path(
+    os.environ.get("AIR_MODEL_DIR", AIR_INCREMENTAL_DIR / "models")
+).resolve()
+LATEST_MODEL_ALIAS = MODEL_DIR / "latest.joblib"
+MODEL_BASENAME = os.environ.get("AIR_MODEL_BASENAME", "incremental_lightgbm_aqi_models")
+VERSIONED_MODEL_PREFIX = os.environ.get(
+    "AIR_VERSIONED_MODEL_PREFIX",
+    f"new_{MODEL_BASENAME}",
+)
+MODEL_INPUT_PATH = os.environ.get("MODEL_INPUT_PATH")
+MODEL_OUTPUT_PATH = os.environ.get("MODEL_OUTPUT_PATH")
 
 SEQ_LEN  = 24
 PRED_LEN = 168
@@ -58,6 +69,67 @@ FEATURES = [
   + [f"aqi_roll_min_{w}"  for w in [3, 6, 12, 24, 48, 72]]
 
 TARGET = "us_aqi"
+
+
+def ensure_model_dir() -> Path:
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    return MODEL_DIR
+
+
+def _candidate_model_paths():
+    model_dir = ensure_model_dir()
+    versioned_models = sorted(
+        model_dir.glob(f"{VERSIONED_MODEL_PREFIX}_*.joblib"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    base_models = sorted(
+        model_dir.glob(f"{MODEL_BASENAME}*.joblib"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+
+    return [
+        LATEST_MODEL_ALIAS,
+        *versioned_models,
+        *base_models,
+    ]
+
+
+def get_latest_checkpoint_path(raise_if_missing: bool = True):
+    explicit_path = MODEL_INPUT_PATH
+    if explicit_path:
+        candidate = Path(explicit_path).expanduser().resolve()
+        if candidate.exists():
+            return candidate
+        if raise_if_missing:
+            raise FileNotFoundError(f"MODEL_INPUT_PATH does not exist: {candidate}")
+        return None
+
+    for candidate in _candidate_model_paths():
+        if candidate.exists():
+            return candidate
+
+    if raise_if_missing:
+        raise FileNotFoundError(
+            f"No AQI checkpoint found in {MODEL_DIR}. "
+            f"Checked {LATEST_MODEL_ALIAS.name}, "
+            f"{VERSIONED_MODEL_PREFIX}_*.joblib, and {MODEL_BASENAME}*.joblib."
+        )
+    return None
+
+
+def build_versioned_output_path(training_day=None) -> Path:
+    if MODEL_OUTPUT_PATH:
+        return Path(MODEL_OUTPUT_PATH).expanduser().resolve()
+
+    model_dir = ensure_model_dir()
+    if training_day is None:
+        training_day = pd.Timestamp.now(tz="UTC")
+
+    training_day = pd.Timestamp(training_day)
+    version = training_day.strftime("%Y-%m-%d")
+    return model_dir / f"{VERSIONED_MODEL_PREFIX}_{version}.joblib"
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -363,6 +435,9 @@ def save_checkpoint(
     last_day_trained_until, raw_train_df,
     output_path=MODEL_OUTPUT_PATH,
 ):
+    output_path = Path(output_path).resolve() if output_path else build_versioned_output_path()
+    ensure_model_dir()
+
     canary = compute_and_save_canaries(
         models, train_df, X_train_base, n_canaries=CANARY_N_SAMPLES
     )
@@ -380,7 +455,7 @@ def save_checkpoint(
         .apply(lambda g: g.sort_values("timestamp").tail(TRAIN_WINDOW_HOURS))
     ).reset_index(drop=True)
 
-    joblib.dump({
+    payload = {
         "models":                 models,
         "scaler":                 scaler,
         "label_encoder":          le,
@@ -389,19 +464,30 @@ def save_checkpoint(
         "seq_len":                SEQ_LEN,
         "pred_len":               PRED_LEN,
         "last_day_trained_until": last_day_trained_until,
+        "saved_at":               pd.Timestamp.now(tz="UTC").isoformat(),
+        "model_version":          output_path.stem,
         "canary_proof":           canary,
         "context_tail":           context_tail,
         "training_window": training_window,
-    }, output_path)
+    }
+    joblib.dump(payload, output_path)
+    joblib.dump(payload, LATEST_MODEL_ALIAS)
 
     print(f"✅ Checkpoint saved → {output_path}")
+    print(f"   latest alias            : {LATEST_MODEL_ALIAS}")
     print(f"   last_day_trained_until : {last_day_trained_until}")
     print(f"   canary rows            : {canary['n_samples']}")
+    return output_path
 
 
-def load_checkpoint(path=MODEL_INPUT_PATH, run_canary=True):
+def load_checkpoint(path=None, run_canary=True):
     """Loads the checkpoint and optionally verifies the canary proof."""
-    if not os.path.exists(path):
+    if path is None:
+        path = get_latest_checkpoint_path(raise_if_missing=False)
+    else:
+        path = Path(path).expanduser().resolve()
+
+    if path is None or not path.exists():
         return None
 
     ckpt = joblib.load(path)
@@ -537,8 +623,8 @@ def evaluate_predictions(
 # ═════════════════════════════════════════════════════════════════════════════
 
 def incremental_train(
-    model_path:  str  = MODEL_INPUT_PATH,
-    output_path: str  = MODEL_OUTPUT_PATH,
+    model_path:  str | None = MODEL_INPUT_PATH,
+    output_path: str | None = MODEL_OUTPUT_PATH,
     final_fit:   bool = False,
     table:       str  = AQI_TABLE,
 ):
@@ -556,7 +642,24 @@ def incremental_train(
     final_fit   : if True, train on 100 % of new data (no test holdout).
     table       : DB table name (default: AQI_TABLE env-var).
     """
-    ckpt         = load_checkpoint(model_path)
+    resolved_model_path = (
+        Path(model_path).expanduser().resolve()
+        if model_path is not None
+        else get_latest_checkpoint_path(raise_if_missing=False)
+    )
+    resolved_output_path = (
+        Path(output_path).expanduser().resolve()
+        if output_path is not None
+        else build_versioned_output_path()
+    )
+
+    if resolved_model_path is not None:
+        print(f"Loading AQI checkpoint from {resolved_model_path}")
+    else:
+        print(f"No existing AQI checkpoint found in {MODEL_DIR}.")
+    print(f"New AQI checkpoint will be saved to {resolved_output_path}")
+
+    ckpt         = load_checkpoint(resolved_model_path)
     is_first_run = ckpt is None
 
     if is_first_run:
@@ -594,37 +697,32 @@ def incremental_train(
 
     # ── 3. Combine, engineer features ─────────────────────────────────────
     # Use training_window instead of (or in addition to) context_df
-    if not is_first_run and "training_window" in ckpt:
-        window_df = ckpt["training_window"].copy()
+    if is_first_run:
+        # First run: use all fetched data directly — it already contains
+        # enough rows per province to compute all lag features (LAGS=72).
+        combined_df = new_df.copy()
+    elif "training_window" in ckpt:
+        # Incremental run with a saved training window — preferred path.
+        window_df   = ckpt["training_window"].copy()
         combined_df = pd.concat([window_df, new_df], ignore_index=True)
-        combined_df = combined_df.sort_values(["province", "timestamp"]).reset_index(drop=True)
-        # Remove duplicate timestamps (window tail and new_df might overlap)
-        combined_df = combined_df.drop_duplicates(subset=["province", "timestamp"])
+        combined_df = (combined_df
+                    .sort_values(["province", "timestamp"])
+                    .drop_duplicates(subset=["province", "timestamp"])
+                    .reset_index(drop=True))
     else:
-        # Fallback: use context_tail from checkpoint
+        # Incremental run, older checkpoint without training_window.
+        # Fall back to context_tail if it has enough rows for lags.
         min_ctx_rows = (
             context_df.groupby("province").size().min()
-            if not is_first_run and not context_df.empty
-            else 0
+            if not context_df.empty else 0
         )
         if min_ctx_rows >= LAGS:
             print("training_window not in checkpoint — using context_tail as lag context.")
-            combined_df = pd.concat([context_df, new_df], ignore_index=True)
-            print("combined_df columns 1:", combined_df.columns.tolist())
-            combined_df = combined_df.sort_values(["province", "timestamp"]).reset_index(drop=True)
-            print("combined_df columns 2:", combined_df.columns.tolist())
-            combined_df = combined_df.drop_duplicates(subset=["province", "timestamp"])
-            print("combined_df columns 4:", combined_df.columns.tolist())
-            combined_df = (
-                combined_df.sort_values(["province", "timestamp"])
-                .groupby("province", group_keys=False)
-                .tail(TRAIN_WINDOW_HOURS)
-                .reset_index(drop=True)
-            )
-            print("combined_df columns 5:", combined_df.columns.tolist())
+            combined_df = (pd.concat([context_df, new_df], ignore_index=True)
+                        .sort_values(["province", "timestamp"])
+                        .drop_duplicates(subset=["province", "timestamp"])
+                        .reset_index(drop=True))
         else:
-            # print("No sufficient context — using ONLY new data (lag features may break)")
-            # combined_df = new_df.copy()
             print("Not enough context for lag features — skipping update")
             return ckpt
     
@@ -727,6 +825,15 @@ def incremental_train(
         mask_tr = ~np.isnan(y_tr)
         mask_va = ~np.isnan(y_va)
 
+        if mask_tr.sum() < 2:
+            if not is_first_run and h in existing_models:
+                models[h] = existing_models[h]  # keep the old model for this horizon
+                if h % 10 == 0 or h == 1:
+                    print(f"  kept old model  horizon {h:3d}/{PRED_LEN} (no new samples)")
+            else:
+                print(f"  ⚠️  horizon {h:3d} skipped — 0 training samples")
+            continue
+
         model_h = lgb.LGBMRegressor(
             objective        = "mae",
             n_estimators     = 3000 if is_first_run else 500,
@@ -774,7 +881,7 @@ def incremental_train(
     )
     print(f"\n✅ All horizons done. New last_day_trained_until = {new_last_day}")
 
-    save_checkpoint(
+    saved_path = save_checkpoint(
         models                 = models,
         scaler                 = scaler,
         le                     = le,
@@ -782,8 +889,9 @@ def incremental_train(
         X_train_base           = X_train_base,
         last_day_trained_until = new_last_day,
         raw_train_df           = combined_df,
-        output_path            = output_path,
+        output_path            = resolved_output_path,
     )
+    print(f"Saved versioned AQI checkpoint: {saved_path}")
 
     if test_df is not None and len(test_df) > 0:
         evaluate_predictions(
@@ -855,21 +963,17 @@ def forecast(province_name: str, ckpt: dict, table: str = AQI_TABLE):
     return preds
 
 if __name__ == "__main__":
+    latest_input_path = get_latest_checkpoint_path(raise_if_missing=False)
+    latest_output_path = build_versioned_output_path()
+
     models = incremental_train(
-        model_path  = MODEL_INPUT_PATH,
-        output_path = MODEL_OUTPUT_PATH,
+        model_path  = str(latest_input_path) if latest_input_path else None,
+        output_path = str(latest_output_path),
         final_fit   = True,
     )
 
-    # # Second pass on the freshest data
-    # models = incremental_train(
-    #     model_path  = MODEL_OUTPUT_PATH,
-    #     output_path = MODEL_OUTPUT_PATH,
-    #     final_fit   = False,
-    # )
-
     # Load and verify checkpoint
-    ckpt = load_checkpoint(path=MODEL_OUTPUT_PATH, run_canary=True)
+    ckpt = load_checkpoint(path=latest_output_path, run_canary=True)
     if ckpt is None:
         print("No checkpoint loaded.")
         exit(1)

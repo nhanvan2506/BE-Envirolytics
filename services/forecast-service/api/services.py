@@ -1,14 +1,24 @@
 import os
 from pathlib import Path
 
+import joblib
 import torch
 
+from incremental_learning.air_incremental.incremental_learning import (
+    get_latest_checkpoint_path,
+)
 from incremental_learning.weather_incremental.incremental_learning import GCN_ST_LSTM
 
 MODEL_CACHE = {
     "model": None,
     "path": None,
     "ckpt": None,
+    "mtime": None,
+}
+
+AIR_MODEL_CACHE = {
+    "ckpt": None,
+    "path": None,
     "mtime": None,
 }
 
@@ -60,7 +70,17 @@ def get_latest_model_path():
     )
 
 
-def load_model():
+def get_latest_air_model_path():
+    env_model_path = os.environ.get("AIR_MODEL_PATH")
+    if env_model_path:
+        candidate = Path(env_model_path)
+        if candidate.exists():
+            return candidate
+        raise FileNotFoundError(f"AIR_MODEL_PATH does not exist: {candidate}")
+    return get_latest_checkpoint_path(raise_if_missing=True)
+
+
+def load_weather_model():
     latest_path = get_latest_model_path()
     latest_mtime = latest_path.stat().st_mtime
 
@@ -90,3 +110,27 @@ def load_model():
     MODEL_CACHE["mtime"] = latest_mtime
 
     return model, ckpt
+
+
+def load_air_model():
+    latest_path = get_latest_air_model_path()
+    latest_mtime = latest_path.stat().st_mtime
+
+    if (
+        AIR_MODEL_CACHE["ckpt"] is not None
+        and AIR_MODEL_CACHE["path"] == latest_path
+        and AIR_MODEL_CACHE["mtime"] == latest_mtime
+    ):
+        return AIR_MODEL_CACHE["ckpt"]
+
+    ckpt = joblib.load(latest_path)
+
+    AIR_MODEL_CACHE["ckpt"] = ckpt
+    AIR_MODEL_CACHE["path"] = latest_path
+    AIR_MODEL_CACHE["mtime"] = latest_mtime
+
+    return ckpt
+
+
+def load_model():
+    return load_weather_model()

@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import path
 
-from api.views import predict
+from api.views import predict, predict_air
 # from deep_learning.api.views import ForecastAPIView
 
 
@@ -14,6 +14,7 @@ def home(request):
             "message": "API is running. Use POST /api/forecast/ for prediction.",
             "endpoints": {
                 "forecast": "/api/forecast/",
+                "air_forecast": "/api/forecast/air/",
                 "docs": "/api/schema/swagger-ui/",
             },
             "model_version": "lstm_incremental",
@@ -25,4 +26,5 @@ urlpatterns = [
     path("", home, name="home"),
     path("admin/", admin.site.urls),
     path("api/forecast/", predict, name="predict"),
+    path("api/forecast/air/", predict_air, name="predict-air"),
 ]
