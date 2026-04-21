@@ -1,36 +1,43 @@
-# deep_learning/api/views.py
-from rest_framework.views import APIView
-from rest_framework.response import Response
 from rest_framework import status
-import numpy as np
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from deep_learning.predictor import predictor  
+from api.inference import run_inference
+from api.services import load_model
+
 
 class ForecastAPIView(APIView):
     def post(self, request):
-        fake_input = np.random.randn(24, 63, 18).astype(np.float32)
+        province_name = request.data.get("province_name") or request.data.get("province")
+
+        if not province_name:
+            return Response(
+                {"error": "province_name is required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
-            result = predictor.predict(fake_input)
-            return Response({
-                'status': 'success',
-                'forecast': result,
-                'model_version': 'lstm_incremental'
-            })
+            model, ckpt = load_model()
+            result = run_inference(model, ckpt, province_name)
+            return Response({"status": "success", "forecast": result})
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        
-    def get(self, request):  # ← thêm method GET để test browser
-        import numpy as np
-        fake_input = np.random.randn(24, 63, 18).astype(np.float32)  # dữ liệu ngẫu nhiên để test
+            return Response(
+                {"error": str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def get(self, request):
+        province_name = request.query_params.get("province_name") or request.query_params.get("province")
+
+        if not province_name:
+            return Response(
+                {"error": "province_name query param is required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
-            result = predictor.predict(fake_input)
-            return Response({
-                'status': 'success',
-                'forecast_sample': result,  # kết quả dự đoán
-                'note': 'Dữ liệu input là random → kết quả chỉ để demo, không phải thực tế',
-                'model_version': 'lstm_incremental'
-            })
+            model, ckpt = load_model()
+            result = run_inference(model, ckpt, province_name)
+            return Response(result)
         except Exception as e:
-            return Response({'error': str(e)}, status=500)
+            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
