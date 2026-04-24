@@ -1,0 +1,39 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090
+
+  - job_name: auth-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - auth-service:8000
+
+  - job_name: campaign-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - campaign-service:8001
+
+  - job_name: feedback-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - feedback-service:8003
+
+  - job_name: weather-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - weather-service:8004
+
+  - job_name: solutions-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - solutions-service:8006

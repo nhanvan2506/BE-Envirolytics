@@ -1,68 +1,64 @@
 name: auth-service
 
 services:
-  
-  # --- DATABASE SERVICE ---
-  auth-db:
-    image: postgres:17-alpine  # Nâng cấp lên bản 17 mới nhất
-    container_name: auth-db
-    restart: unless-stopped    # Tự khởi động lại trừ khi bạn tắt thủ công
-    environment:
-      POSTGRES_DB: ${DB_NAME:-auth_db}
-      POSTGRES_USER: ${DB_USER:-auth_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-auth_password}
-    ports:
-      - "5432:5432"
-    volumes:
-      - auth_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-auth_user} -d ${DB_NAME:-auth_db}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # Database service
+    auth-db:
+        image: postgres:17-alpine
+        container_name: auth-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${DB_NAME:-auth_db}
+            POSTGRES_USER: ${DB_USER:-auth_user}
+            POSTGRES_PASSWORD: ${DB_PASSWORD:-auth_password}
+        ports:
+            - '5432:5432'
+        volumes:
+            - auth_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${DB_USER:-auth_user} -d ${DB_NAME:-auth_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- AUTH SERVICE (DJANGO) ---
-  auth-service:
-    build:
-      context: .
-      dockerfile: ./Dockerfile
-    container_name: auth-service
-    restart: on-failure # Chỉ restart khi code lỗi, không restart khi mình stop
-    environment:
-      # Load biến môi trường từ .env, fallback là giá trị sau :-
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${DB_NAME:-auth_db}
-      DB_USER: ${DB_USER:-auth_user}
-      DB_PASSWORD: ${DB_PASSWORD:-auth_password}
-      DB_HOST: auth-db
-      DB_PORT: 5432
-    ports:
-      - "8000:8000"
-    volumes:
-      # Map code để Hot Reload
-      - ./:/app
-      # Map thư mục shared (nếu có dùng)
-      - ./shared:/app/shared
-    depends_on:
-      auth-db:
-        condition: service_healthy # Chờ DB xanh (healthy) hẳn mới chạy App
-    networks:
-      - app-network
-    # Command tối ưu cho Dev: Chạy migrate trước rồi mới start server
-    # command: tail -f /dev/null
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8000"
+    # Auth service
+    auth-service:
+        build:
+            context: ../..
+            dockerfile: ./services/auth-service/Dockerfile
+        container_name: auth-service
+        restart: on-failure
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${DB_NAME:-auth_db}
+            DB_USER: ${DB_USER:-auth_user}
+            DB_PASSWORD: ${DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+        ports:
+            - '8000:8000'
+        volumes:
+            - ./:/app
+            - ../../shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: >
+            sh -c "python manage.py migrate &&
+                   python manage.py runserver 0.0.0.0:8000"
 
-# --- NETWORKS ---
 networks:
-  app-network:
-    driver: bridge
+    app-network:
+        driver: bridge
 
-# --- VOLUMES ---
 volumes:
-  auth_db_data: # Đặt tên rõ ràng hơn
+    auth_db_data:

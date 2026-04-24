@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import os
 
 import boto3
 from botocore.exceptions import ClientError
@@ -118,21 +119,47 @@ def delete_file_from_s3(file_key):
         raise e
 
 
-def generate_file_key(owner_type, owner_id, filename):
+def generate_file_key(
+    owner_type,
+    owner_id,
+    filename,
+    campaign_id=None,
+    activity_id=None,
+):
     """
-    Generate a unique file key for S3 storage.
+    Generate a file key rooted at the campaign ID.
 
     Args:
         owner_type: The type of owner (e.g., 'campaign', 'activity', 'participant')
         owner_id: The UUID of the owner
         filename: The original filename
+        campaign_id: The parent campaign UUID for nested resources
+        activity_id: The parent activity UUID for participant resources
 
     Returns:
-        A unique file key string
+        A file key string
     """
-    from uuid6 import uuid7
+    sanitized_filename = os.path.basename(filename)
+    owner_id_str = str(owner_id)
+    campaign_id_str = str(campaign_id) if campaign_id else None
+    activity_id_str = str(activity_id) if activity_id else None
 
-    return f"{owner_type}/{owner_id}/{uuid7()}/{filename}"
+    if owner_type == "campaign":
+        return f"{owner_id_str}/{sanitized_filename}"
+
+    if owner_type == "activity":
+        if not campaign_id_str:
+            raise ValueError("campaign_id is required for activity attachments")
+        return f"{campaign_id_str}/{owner_id_str}/{sanitized_filename}"
+
+    if owner_type == "participant":
+        if not campaign_id_str or not activity_id_str:
+            raise ValueError(
+                "campaign_id and activity_id are required for participant attachments"
+            )
+        return f"{campaign_id_str}/{activity_id_str}/{owner_id_str}/{sanitized_filename}"
+
+    raise ValueError(f"Unsupported owner_type: {owner_type}")
 
 
 def get_user_display_name(user):

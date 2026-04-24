@@ -1,0 +1,216 @@
+services:
+  # ---------- FORECAST SERVICE ----------
+  # forecast-service:
+  #   build: .
+  #   container_name: forecast-service-dev
+  #   command: >
+  #     sh -c "python manage.py migrate &&
+  #            python manage.py runserver 0.0.0.0:8002"
+  #   ports:
+  #     - "8002:8002"
+  #   environment:
+  #     DEBUG: "True"
+  #     DB_HOST: forecast-db
+  #     DB_PORT: 5432
+  #     DB_NAME: forecast_db
+  #     DB_USER: forecast_user
+  #     DB_PASSWORD: forecast_password
+
+  #     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  #     CELERY_BROKER_URL: redis://forecast-redis:6379/0
+  #   depends_on:
+  #     forecast-db:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_started
+  #     nifi:
+  #       condition: service_started
+  #   networks:
+  #     - forecast-net
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./models:/app/models
+
+  forecast-db:
+    image: postgres:17-alpine
+    container_name: forecast-db-dev
+    environment:
+      POSTGRES_DB: forecast_db
+      POSTGRES_USER: forecast_user
+      POSTGRES_PASSWORD: forecast_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - forecast_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forecast_user -d forecast_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - forecast-net
+
+  # ---------- KAFKA (using official Apache Kafka with KRaft - no Zookeeper) ----------
+  # kafka:
+  #   image: apache/kafka:3.8.0
+  #   container_name: forecast-kafka
+  #   hostname: kafka
+  #   ports:
+  #     - "9092:9092"
+  #   environment:
+  #     KAFKA_NODE_ID: 1
+  #     KAFKA_PROCESS_ROLES: broker,controller
+
+  #     KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+  #     KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+  #     KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+  #     KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  #     KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+
+  #     KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  #     KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+  #     KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+  #     KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+  #     KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+  #     KAFKA_LOG_DIRS: /var/lib/kafka/data
+  #     KAFKA_CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+  #   volumes:
+  #     - kafka_data:/var/lib/kafka/data
+  #   healthcheck:
+  #     test:
+  #       [
+  #         "CMD-SHELL",
+  #         "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1 || exit 1"
+  #       ]
+  #     interval: 10s
+  #     timeout: 10s
+  #     retries: 15
+  #     start_period: 60s
+  #   networks:
+  #     - forecast-net
+
+  # ---------- APACHE NIFI ----------
+  nifi:
+    image: apache/nifi:1.25.0
+    container_name: forecast-nifi
+    ports:
+      - "8443:8443"
+    environment:
+      NIFI_WEB_HTTPS_PORT: 8443
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: totenVann_25062004
+      NIFI_WEB_PROXY_HOST: localhost:8443,127.0.0.1:8443
+    volumes:
+      # THÊM DÒNG NÀY ĐỂ LƯU LẠI FLOW VÀ PROCESSOR:
+      - forecast-service_nifi-conf:/opt/nifi/nifi-current/conf
+      # Các dòng cũ của bạn giữ nguyên:
+      - forecast-service_nifi_state:/opt/nifi/nifi-current/state
+      - forecast-service_nifi-database:/opt/nifi/nifi-current/database_repository
+      - forecast-service_nifi-flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - forecast-service_nifi-content:/opt/nifi/nifi-current/content_repository
+      - forecast-service_nifi-provenance:/opt/nifi/nifi-current/provenance_repository
+      # Driver
+      - D:/nifi_drivers:/opt/nifi/drivers
+    networks:
+      - forecast-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-k", "https://localhost:8443/nifi"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: forecast-redis
+  #   ports:
+  #     - "6379:6379"
+  #   networks:
+  #     - forecast-net
+  #   restart: unless-stopped
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  # celery-worker:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: forecast-celery-worker
+  #   command: python -m celery -A config worker --loglevel=info
+  #   environment:
+  #     DEBUG: "True"
+  #     DB_HOST: forecast-db
+  #     DB_PORT: 5432
+  #     DB_NAME: forecast_db
+  #     DB_USER: forecast_user
+  #     DB_PASSWORD: forecast_password
+
+  #     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+  #     CELERY_BROKER_URL: redis://forecast-redis:6379/0
+  #   depends_on:
+  #     forecast-db:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_started
+  #     nifi:
+  #       condition: service_started
+  #     redis:
+  #       condition: service_healthy
+  #   networks:
+  #     - forecast-net
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./models:/app/models
+  # celery-beat:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: forecast-celery-beat
+  #   command: python -m celery -A config beat --loglevel=info
+  #   environment:
+  #     DEBUG: "True"
+  #     DB_HOST: forecast-db
+  #     DB_PORT: 5432
+  #     DB_NAME: forecast_db
+  #     DB_USER: forecast_user
+  #     DB_PASSWORD: forecast_password
+
+  #     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+  #     CELERY_BROKER_URL: redis://forecast-redis:6379/0
+  #   depends_on:
+  #     forecast-db:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_started
+  #     nifi:
+  #       condition: service_started
+  #     redis:
+  #       condition: service_healthy
+  #   networks:
+  #     - forecast-net
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./models:/app/models
+
+networks:
+  forecast-net:
+    driver: bridge
+
+volumes:
+  forecast_db_data:
+  kafka_data:
+  # THÊM KHAI BÁO VOLUME NÀY:
+  forecast-service_nifi-conf: 
+    # LƯU Ý: Không dùng 'external: true' ở đây. 
+    # Để trống thế này giúp Docker tự động copy các file cấu hình mặc định (nifi.properties...) 
+    # từ image vào volume trong lần chạy đầu tiên.
+  forecast-service_nifi_state:
+  forecast-service_nifi-database:
+  forecast-service_nifi-flowfile:
+  forecast-service_nifi-content:
+  forecast-service_nifi-provenance:

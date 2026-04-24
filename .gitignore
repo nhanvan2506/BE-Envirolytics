@@ -1,7 +1,10 @@
 # Virtual envs
 venv/
 env/
+.env/
+myenv/
 .venv/
+.smoke-admin.cookies
 ENV/
 
 # Python caches
@@ -28,3 +31,16 @@ Thumbs.db
 static/
 staticfiles/
 media/
+
+**/*.pt
+**/*.pkl
+**/*.pth
+**/*.csv
+**/*.grib
+**/*.npz
+**/*.json
+**/*.png
+**/*.jpg
+**/*.joblib
+**/*.jpeg
+**/*.cfg

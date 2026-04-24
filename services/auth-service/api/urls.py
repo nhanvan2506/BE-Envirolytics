@@ -42,12 +42,18 @@ Security:
 
 from django.urls import path
 
-from . import views
+from . import monitoring, views
 
 urlpatterns = [
     # ========================================================================
     # AUTHENTICATION ENDPOINTS
     # ========================================================================
+    # GET /api/auth/csrf/
+    # Description: Bootstrap CSRF cookie before unsafe cookie-auth requests
+    # Response: 200 OK {"detail": "CSRF cookie set"}
+    # Cookies Set:
+    #   - csrftoken (readable by JavaScript for X-CSRFToken header)
+    path("csrf/", views.csrf, name="csrf"),
     # POST /api/auth/login/
     # Description: User login endpoint that validates credentials and sets JWT tokens
     # Request:  {"username": "johndoe", "password": "securepassword123"}
@@ -86,6 +92,26 @@ urlpatterns = [
     #   - first_name
     # View: logout (function-based view)
     path("logout/", views.logout, name="logout"),
+    path(
+        "users/activate/confirm/",
+        views.ActivationConfirmView.as_view(),
+        name="user-activate-confirm",
+    ),
+    path(
+        "users/activate/resend/",
+        views.ActivationResendView.as_view(),
+        name="user-activate-resend",
+    ),
+    path(
+        "forgot-password/",
+        views.ForgotPasswordView.as_view(),
+        name="forgot-password",
+    ),
+    path(
+        "reset-password/confirm/",
+        views.ResetPasswordConfirmView.as_view(),
+        name="reset-password-confirm",
+    ),
     # ========================================================================
     # USER MANAGEMENT ENDPOINTS
     # ========================================================================
@@ -148,6 +174,32 @@ urlpatterns = [
         views.UserRetrieveUpdateDestroyView.as_view(),
         name="user-detail",
     ),
+    path("agencies/", views.AgencyListCreateView.as_view(), name="agency-list"),
+    path(
+        "agencies/<uuid:id>/verify/",
+        views.AgencyVerifyView.as_view(),
+        name="agency-verify",
+    ),
+    path(
+        "agencies/<uuid:id>/logo/",
+        views.AgencyLogoUploadView.as_view(),
+        name="agency-logo-upload",
+    ),
+    path(
+        "agencies/report/preview/",
+        views.AgencyReportPreviewView.as_view(),
+        name="agency-report-preview",
+    ),
+    path(
+        "agencies/report/",
+        views.AgencyReportCreateView.as_view(),
+        name="agency-report-create",
+    ),
+    path(
+        "agencies/<uuid:id>/",
+        views.AgencyRetrieveView.as_view(),
+        name="agency-detail",
+    ),
     # ========================================================================
     # USER PROFILE ENDPOINTS (SELF)
     # ========================================================================
@@ -197,6 +249,11 @@ urlpatterns = [
         views.get_user_profile,
         name="user-profile-current",
     ),
+    path(
+        "users/me/activity/",
+        views.get_user_activity_summary,
+        name="user-activity-summary",
+    ),
     # ========================================================================
     # USER AVATAR ENDPOINTS
     # ========================================================================
@@ -204,7 +261,7 @@ urlpatterns = [
     # Description: Upload or update user avatar image (owner or admin)
     # Request:  FormData with 'avatar' field containing image file
     #           Content-Type: multipart/form-data
-    # Response: 200 OK {"avatar_key": "user_<uuid>_avatar"}
+    # Response: 200 OK {"avatar_key": "<user_uuid>/<filename>"}
     #          400 Bad Request (invalid image or validation error)
     #          401 Unauthorized (not authenticated)
     #          403 Forbidden (user is not the owner or admin)
@@ -214,8 +271,8 @@ urlpatterns = [
     # Serializer: UserUpdateAvatarSerializer
     # Notes:
     #   - Old avatar is automatically deleted from MinIO S3 if it exists
-    #   - New avatar is uploaded to MinIO with ID-based predictable key
-    #   - Avatar URL format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+    #   - New avatar is uploaded to MinIO with user-scoped key
+    #   - Avatar URL format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user_uuid}/{filename}
     #   - Supports common image formats (JPEG, PNG, GIF, etc.)
     #   - Non-admin users can only upload avatars for themselves
     path(
@@ -227,7 +284,7 @@ urlpatterns = [
     # Description: Upload or update current authenticated user's avatar
     # Request:  FormData with 'avatar' field containing image file
     #           Content-Type: multipart/form-data
-    # Response: 200 OK {"avatar_key": "user_<uuid>_avatar"}
+    # Response: 200 OK {"avatar_key": "<user_uuid>/<filename>"}
     #          400 Bad Request (invalid image or validation error)
     #          401 Unauthorized (not authenticated)
     # Permissions: IsAuthenticated
@@ -250,20 +307,81 @@ urlpatterns = [
     #     "first_name": "...",
     #     "last_name": "...",
     #     "email": "...",
-    #     "avatar_url": "http://localhost:9000/iam/user_{id}_avatar" or null
+    #     "avatar_url": "http://localhost:9000/iam/<user_uuid>/<filename>" or null
     # }
     #          404 Not Found (user does not exist)
     # Permissions: IsAuthenticated
     # View: get_user_name (function-based view)
     # Notes:
     #   - Returns only essential user information
-    #   - Avatar URL is generated based on user ID (predictable format)
+    #   - Avatar URL is generated from the stored avatar key
     #   - Useful for user mentions, comments, team lists
     #   - More lightweight than GET /users/<uuid:id>/
     path(
         "users/<uuid:user_id>/name/",
         views.get_user_name,
         name="user-name",
+    ),
+    path("audit-logs/", views.AuditLogListView.as_view(), name="audit-log-list"),
+    path(
+        "admin/monitoring-summary/",
+        monitoring.AuthMonitoringSummaryView.as_view(),
+        name="auth-monitoring-summary",
+    ),
+    path(
+        "admin/dashboard/summary/",
+        monitoring.AdminDashboardSummaryView.as_view(),
+        name="admin-dashboard-summary",
+    ),
+    path(
+        "admin/users/summary/",
+        monitoring.UserAdministrationSummaryView.as_view(),
+        name="admin-user-administration-summary",
+    ),
+    path(
+        "admin/feedback-moderation/summary/",
+        monitoring.FeedbackModerationSummaryView.as_view(),
+        name="admin-feedback-moderation-summary",
+    ),
+    path(
+        "admin/feedback/summary/",
+        monitoring.FeedbackModerationSummaryView.as_view(),
+        name="admin-feedback-summary-legacy",
+    ),
+    path(
+        "admin/pipelines/",
+        monitoring.PipelineMonitoringSummaryView.as_view(),
+        name="admin-pipeline-monitoring-summary",
+    ),
+    path(
+        "admin/pipelines/summary/",
+        monitoring.PipelineMonitoringSummaryView.as_view(),
+        name="admin-pipeline-monitoring-summary-legacy",
+    ),
+    path(
+        "admin/services/",
+        monitoring.ServiceManagementSummaryView.as_view(),
+        name="admin-service-management-summary",
+    ),
+    path(
+        "admin/services/summary/",
+        monitoring.ServiceManagementSummaryView.as_view(),
+        name="admin-service-management-summary-legacy",
+    ),
+    path(
+        "admin/logs/summary/",
+        monitoring.AdminLogsSummaryView.as_view(),
+        name="admin-logs-summary",
+    ),
+    path(
+        "admin/logs/centralized/",
+        monitoring.AdminCentralizedLogsView.as_view(),
+        name="admin-centralized-logs",
+    ),
+    path(
+        "admin/security/summary/",
+        monitoring.AdminSecuritySummaryView.as_view(),
+        name="admin-security-summary",
     ),
 ]
 
@@ -309,14 +427,14 @@ urlpatterns = [
 # 2. Avatar Upload & Storage
 #    - Avatars uploaded to MinIO S3 storage via POST /users/<id>/avatar/
 #    - Old avatars automatically deleted before new upload
-#    - Stored with ID-based predictable key: user_{user_id}_avatar
-#    - Avatar URLs generated dynamically: {MINIO_ENDPOINT}/{MINIO_BUCKET}/user_{user_id}_avatar
+#    - Stored with user-scoped key: {user_uuid}/{filename}
+#    - Avatar URLs generated dynamically: {MINIO_ENDPOINT}/{MINIO_BUCKET}/{user_uuid}/{filename}
 #    - MinIO credentials & endpoints loaded from environment variables
 #    - Supports common image formats (JPEG, PNG, GIF, WebP, etc.)
 #
 # 3. Avatar URL Generation
-#    - Avatar URLs generated dynamically using ID-based format
-#    - Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/user_{user_id}_avatar
+#    - Avatar URLs generated dynamically using the stored MinIO key
+#    - Format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user_uuid}/{filename}
 #    - MinIO endpoint and bucket configured via environment variables
 #    - Avatar URLs present in UserReadSerializer.avatar_url field
 #    - Returns null if user has no avatar (avatar_key is empty)

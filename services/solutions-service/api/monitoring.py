@@ -1,0 +1,345 @@
+import time
+from datetime import timedelta, timezone as datetime_timezone
+
+from django.db import connection
+from django.db.models import Count, Max
+from django.utils import timezone
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import GenerationStatus, RecommendationCard, RecommendationRequest
+from .permissions import IsAdmin
+
+SERVICE_NAME = "solutions-service"
+SERVICE_DOMAIN = "solutions"
+CONTRACT_VERSION = "solutions-admin-monitoring.v1"
+SERVICE_START_TIME = timezone.now()
+TELEMETRY_WARNINGS = [
+    {
+        "code": "llm_provider_telemetry_unavailable",
+        "message": "External provider telemetry is not yet instrumented in the current solutions-service control plane.",
+    }
+]
+DATA_FRESHNESS_STALE_THRESHOLD_SECONDS = 24 * 60 * 60
+INGESTION_ACTIVITY_WINDOW = timedelta(hours=24)
+
+
+def _format_timestamp(value):
+    if value is None:
+        return None
+
+    if timezone.is_naive(value):
+        value = timezone.make_aware(value, datetime_timezone.utc)
+
+    return value.astimezone(datetime_timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _get_database_dependency():
+    started_at = time.perf_counter()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception as exc:
+        return {
+            "status": "unhealthy",
+            "latency_ms": None,
+            "error": str(exc),
+        }
+
+    latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
+    return {
+        "status": "healthy",
+        "latency_ms": latency_ms,
+    }
+
+
+def _build_usage_counters():
+    return {
+        "recommendation_requests": RecommendationRequest.objects.count(),
+        "completed_requests": RecommendationRequest.objects.filter(
+            status=GenerationStatus.COMPLETED
+        ).count(),
+        "failed_requests": RecommendationRequest.objects.filter(
+            status=GenerationStatus.FAILED
+        ).count(),
+        "stored_recommendation_cards": RecommendationCard.objects.count(),
+    }
+
+
+def _build_domain_counts():
+    status_counts = {
+        row["status"]: row["total"]
+        for row in RecommendationRequest.objects.values("status")
+        .annotate(total=Count("id"))
+        .order_by("status")
+    }
+    return {
+        "request_status": status_counts,
+        "scenario_types": {
+            row["scenario_type"]: row["total"]
+            for row in RecommendationRequest.objects.values("scenario_type")
+            .annotate(total=Count("id"))
+            .order_by("scenario_type")
+        },
+        "catalog": {
+            "active_cards": RecommendationCard.objects.count(),
+            "tracked_regions": RecommendationRequest.objects.values("region_id").distinct().count(),
+        },
+    }
+
+
+def _normalize_timestamp(value):
+    if value is None:
+        return None
+
+    if timezone.is_naive(value):
+        return timezone.make_aware(value, datetime_timezone.utc)
+
+    return value.astimezone(datetime_timezone.utc)
+
+
+
+def _age_seconds(reference, value):
+    normalized_reference = _normalize_timestamp(reference)
+    normalized_value = _normalize_timestamp(value)
+    if normalized_reference is None or normalized_value is None:
+        return None
+    return max(int((normalized_reference - normalized_value).total_seconds()), 0)
+
+
+
+def _build_data_freshness(generated_at):
+    latest_update = RecommendationRequest.objects.aggregate(value=Max("updated_at"))["value"]
+    age_seconds = _age_seconds(generated_at, latest_update)
+    is_stale = (
+        age_seconds is not None
+        and age_seconds > DATA_FRESHNESS_STALE_THRESHOLD_SECONDS
+    )
+
+    if latest_update is None:
+        status = "unknown"
+    elif is_stale:
+        status = "degraded"
+    else:
+        status = "healthy"
+
+    return {
+        "status": status,
+        "last_sync_at": _format_timestamp(latest_update),
+        "age_seconds": age_seconds,
+        "is_stale": is_stale if latest_update is not None else None,
+        "stale_threshold_seconds": DATA_FRESHNESS_STALE_THRESHOLD_SECONDS,
+        "source": "recommendation_request.updated_at",
+    }
+
+
+
+def _build_ingestion_summary(usage_counters):
+    recommendation_requests = (
+        usage_counters.get("recommendation_requests")
+        if isinstance(usage_counters, dict)
+        else None
+    )
+    stored_recommendation_cards = (
+        usage_counters.get("stored_recommendation_cards")
+        if isinstance(usage_counters, dict)
+        else None
+    )
+    completed_requests = (
+        usage_counters.get("completed_requests") if isinstance(usage_counters, dict) else None
+    )
+    failed_requests = (
+        usage_counters.get("failed_requests") if isinstance(usage_counters, dict) else None
+    )
+
+    if recommendation_requests is None and stored_recommendation_cards is None:
+        status = "unknown"
+        total_records_ingested = None
+    else:
+        status = "degraded" if failed_requests else "healthy"
+        total_records_ingested = sum(
+            value
+            for value in [recommendation_requests, stored_recommendation_cards]
+            if isinstance(value, int)
+        )
+
+    return {
+        "status": status,
+        "total_records_ingested": total_records_ingested,
+        "recent_ingestion_count": completed_requests,
+        "recent_received_count": recommendation_requests,
+        "recent_failed_record_count": failed_requests,
+        "recent_job_count": recommendation_requests,
+        "activity_window_hours": int(
+            INGESTION_ACTIVITY_WINDOW.total_seconds() // 3600
+        ),
+        "window_started_at": None,
+        "window_ended_at": None,
+        "latest_job_at": None,
+        "request_volume": recommendation_requests,
+        "card_volume": stored_recommendation_cards,
+        "completed_requests": completed_requests,
+        "source": "recommendation_requests_and_cards",
+    }
+
+
+
+def _build_quality_summary(usage_counters, domain_counts):
+    recommendation_requests = (
+        usage_counters.get("recommendation_requests")
+        if isinstance(usage_counters, dict)
+        else None
+    )
+    failed_requests = (
+        usage_counters.get("failed_requests") if isinstance(usage_counters, dict) else None
+    )
+    quality_warnings = list(TELEMETRY_WARNINGS)
+
+    if recommendation_requests is None:
+        status = "unknown"
+        flagged_count = None
+    elif failed_requests:
+        status = "degraded"
+        flagged_count = failed_requests
+    else:
+        status = "healthy"
+        flagged_count = 0
+
+    return {
+        "status": status,
+        "flagged_count": flagged_count,
+        "total_flagged_records": flagged_count,
+        "flagged_records_by_type": (
+            {"failed_requests": failed_requests}
+            if failed_requests is not None
+            else {}
+        ),
+        "quality_flags_by_value": (
+            domain_counts.get("request_status", {}) if isinstance(domain_counts, dict) else {}
+        ),
+        "records_missing_quality_flag": None,
+        "warnings": quality_warnings,
+        "warning_count": len(quality_warnings),
+        "telemetry": {
+            "status": "warning" if quality_warnings else "healthy",
+            "source": "llm_provider_control_plane",
+            "warnings": quality_warnings,
+        },
+        "source": "recommendation_request.status",
+    }
+
+
+
+class MonitoringSummaryView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        generated_at = timezone.now()
+        database_dependency = _get_database_dependency()
+        usage_counters = {
+            "recommendation_requests": None,
+            "completed_requests": None,
+            "failed_requests": None,
+            "stored_recommendation_cards": None,
+        }
+        domain_counts = {
+            "request_status": {},
+            "scenario_types": {},
+            "catalog": {
+                "active_cards": None,
+                "tracked_regions": None,
+            },
+        }
+        data_freshness = {
+            "status": "unknown",
+            "last_sync_at": None,
+            "age_seconds": None,
+            "is_stale": None,
+            "stale_threshold_seconds": DATA_FRESHNESS_STALE_THRESHOLD_SECONDS,
+            "source": "recommendation_request.updated_at",
+        }
+        ingestion_summary = {
+            "status": "unknown",
+            "total_records_ingested": None,
+            "recent_ingestion_count": None,
+            "recent_received_count": None,
+            "recent_failed_record_count": None,
+            "recent_job_count": None,
+            "activity_window_hours": int(
+                INGESTION_ACTIVITY_WINDOW.total_seconds() // 3600
+            ),
+            "window_started_at": None,
+            "window_ended_at": None,
+            "latest_job_at": None,
+            "request_volume": None,
+            "card_volume": None,
+            "completed_requests": None,
+            "source": "recommendation_requests_and_cards",
+        }
+        quality_summary = {
+            "status": "unknown",
+            "flagged_count": None,
+            "total_flagged_records": None,
+            "flagged_records_by_type": {},
+            "quality_flags_by_value": {},
+            "records_missing_quality_flag": None,
+            "source": "recommendation_request.status",
+        }
+        errors = []
+        warnings = list(TELEMETRY_WARNINGS)
+        summary_status = "healthy"
+
+        if database_dependency["status"] != "healthy":
+            summary_status = "unhealthy"
+            errors.append(
+                {
+                    "code": "database_unavailable",
+                    "message": "Database health check failed for solutions monitoring summary.",
+                }
+            )
+        else:
+            usage_counters = _build_usage_counters()
+            domain_counts = _build_domain_counts()
+            data_freshness = _build_data_freshness(generated_at)
+            ingestion_summary = _build_ingestion_summary(usage_counters)
+            quality_summary = _build_quality_summary(usage_counters, domain_counts)
+
+            if ingestion_summary["status"] == "degraded" or data_freshness["status"] == "degraded":
+                summary_status = "degraded"
+
+        payload = {
+            "service_name": SERVICE_NAME,
+            "service_domain": SERVICE_DOMAIN,
+            "service_identity": {
+                "service_name": SERVICE_NAME,
+                "service_domain": SERVICE_DOMAIN,
+                "service_version": None,
+            },
+            "contract_version": CONTRACT_VERSION,
+            "status": summary_status,
+            "service_status": summary_status,
+            "generated_at": _format_timestamp(generated_at),
+            "last_updated_at": data_freshness["last_sync_at"],
+            "uptime_seconds": max(int((generated_at - SERVICE_START_TIME).total_seconds()), 0),
+            "health": {
+                "status": summary_status,
+                "dependencies": {
+                    "database": database_dependency,
+                },
+            },
+            "dependencies": {
+                "database": database_dependency,
+            },
+            "usage_counters": usage_counters,
+            "domain_counts": domain_counts,
+            "data_freshness": data_freshness,
+            "ingestion_summary": ingestion_summary,
+            "quality_summary": quality_summary,
+            "issues": {
+                "errors": errors,
+                "warnings": warnings,
+            },
+            "telemetry_warnings": TELEMETRY_WARNINGS,
+        }
+        return Response(payload)

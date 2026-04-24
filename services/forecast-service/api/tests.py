@@ -1,3 +1,125 @@
-from django.test import TestCase
+from datetime import timedelta
+from unittest.mock import patch
 
-# Create your tests here.
+from django.test import TestCase
+from django.urls import resolve, reverse
+from django.utils import timezone
+
+from api.models import Prediction
+from api.monitoring import MonitoringSummaryView
+from api.views import HealthCheckView
+
+
+class ForecastRoutingTests(TestCase):
+    def test_admin_monitoring_route_resolves(self):
+        self.assertEqual(
+            resolve(reverse("admin-monitoring-summary")).func.view_class,
+            MonitoringSummaryView,
+        )
+        self.assertEqual(
+            resolve("/api/forecast/admin/monitoring-summary/").func.view_class,
+            MonitoringSummaryView,
+        )
+        self.assertEqual(
+            resolve("/api/forecast/health/").func.view_class,
+            HealthCheckView,
+        )
+
+
+class ForecastMonitoringSummaryTests(TestCase):
+    def test_monitoring_summary_returns_expected_contract(self):
+        now = timezone.now()
+        Prediction.objects.create(
+            province="An Giang",
+            target_timestamp=now + timedelta(hours=1),
+            horizon_hour=1,
+            temperature=30.5,
+            rain_probability=0.4,
+            rain_class=1,
+            created_at=now - timedelta(minutes=10),
+        )
+
+        with patch(
+            "api.monitoring._build_model_inventory",
+            return_value={
+                "dependency_status": "healthy",
+                "available_models": 2,
+                "latest_model_available": 1,
+                "latest_model_path": "/tmp/latest.pt",
+                "latest_model_filename": "latest.pt",
+                "latest_model_modified_at": "2026-04-24T14:00:00Z",
+            },
+        ):
+            response = self.client.get(reverse("admin-monitoring-summary"))
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["contract_version"], "forecast-admin-monitoring.v1")
+        self.assertEqual(data["service_name"], "forecast-service")
+        self.assertEqual(data["status"], "healthy")
+        self.assertEqual(data["health"]["status"], "healthy")
+        self.assertEqual(data["health"]["dependencies"]["database"]["status"], "healthy")
+        self.assertEqual(
+            data["health"]["dependencies"]["model_artifacts"]["status"],
+            "healthy",
+        )
+        self.assertEqual(data["usage_counters"]["latest_model_available"], 1)
+        self.assertEqual(data["usage_counters"]["available_models"], 2)
+        self.assertEqual(data["usage_counters"]["prediction_records"], 1)
+        self.assertEqual(
+            data["domain_counts"]["model_inventory"]["supported_province_count"],
+            1,
+        )
+        self.assertEqual(data["data_freshness"]["status"], "healthy")
+        self.assertTrue(data["data_freshness"]["last_sync_at"].endswith("Z"))
+        self.assertEqual(data["ingestion_summary"]["status"], "healthy")
+        self.assertEqual(data["ingestion_summary"]["total_records_ingested"], 1)
+        self.assertEqual(data["ingestion_summary"]["recent_ingestion_count"], 1)
+        self.assertEqual(data["ingestion_summary"]["recent_received_count"], 1)
+        self.assertEqual(data["ingestion_summary"]["recent_failed_record_count"], 0)
+        self.assertEqual(data["ingestion_summary"]["source"], "prediction_records")
+        self.assertEqual(data["quality_summary"]["status"], "healthy")
+        self.assertIsNone(data["quality_summary"]["message"])
+        self.assertEqual(data["quality_summary"]["flagged_count"], 0)
+        self.assertEqual(data["quality_summary"]["total_flagged_records"], 0)
+        self.assertEqual(
+            data["quality_summary"]["flagged_records_by_type"],
+            {"model_artifacts_unavailable": 0},
+        )
+        self.assertEqual(data["quality_summary"]["latest_model_available"], 1)
+        self.assertEqual(data["quality_summary"]["available_models"], 2)
+        self.assertEqual(data["quality_summary"]["latest_model_filename"], "latest.pt")
+        self.assertEqual(
+            data["quality_summary"]["latest_model_modified_at"],
+            "2026-04-24T14:00:00Z",
+        )
+        self.assertEqual(data["quality_summary"]["source"], "model_artifacts")
+        self.assertEqual(data["issues"]["errors"], [])
+        self.assertEqual(data["issues"]["warnings"], [])
+
+    def test_monitoring_summary_degrades_when_model_artifacts_are_missing(self):
+        response = self.client.get(reverse("admin-monitoring-summary"))
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "degraded")
+        self.assertEqual(data["health"]["status"], "degraded")
+        self.assertEqual(
+            data["health"]["dependencies"]["model_artifacts"]["status"],
+            "unhealthy",
+        )
+        self.assertEqual(data["usage_counters"]["latest_model_available"], 0)
+        self.assertEqual(data["usage_counters"]["available_models"], 0)
+        self.assertEqual(data["quality_summary"]["status"], "degraded")
+        self.assertEqual(data["quality_summary"]["message"], "No model artifact")
+        self.assertEqual(data["quality_summary"]["flagged_count"], 1)
+        self.assertEqual(data["quality_summary"]["total_flagged_records"], 1)
+        self.assertEqual(
+            data["quality_summary"]["flagged_records_by_type"],
+            {"model_artifacts_unavailable": 1},
+        )
+        self.assertEqual(data["quality_summary"]["source"], "model_artifacts")
+        self.assertEqual(
+            data["issues"]["warnings"][0]["code"],
+            "model_artifacts_unavailable",
+        )

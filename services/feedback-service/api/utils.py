@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import os
 
 import boto3
 from botocore.exceptions import ClientError
@@ -14,7 +15,7 @@ MINIO_ENDPOINT_INTERNAL = settings.MINIO_ENDPOINT_INTERNAL
 MINIO_ENDPOINT_EXTERNAL = settings.MINIO_ENDPOINT_EXTERNAL
 MINIO_ACCESS_KEY = settings.MINIO_ROOT_USER
 MINIO_SECRET_KEY = settings.MINIO_ROOT_PASSWORD
-MINIO_BUCKET_CAMPAIGN = settings.MINIO_BUCKET_CAMPAIGN
+MINIO_BUCKET_FEEDBACK = settings.MINIO_BUCKET_FEEDBACK
 
 
 def get_s3_client():
@@ -42,7 +43,7 @@ def generate_file_url(file_key, is_deleted=False):
         The full URL to access the file, or None if deleted/no key
     """
     if file_key and not is_deleted:
-        return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_CAMPAIGN}/{file_key}"
+        return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_FEEDBACK}/{file_key}"
     return None
 
 
@@ -82,7 +83,7 @@ def upload_file_to_s3(file, file_key, content_type=None):
 
     return s3_client.upload_fileobj(
         file,
-        MINIO_BUCKET_CAMPAIGN,
+        MINIO_BUCKET_FEEDBACK,
         file_key,
         ExtraArgs=extra_args if extra_args else None,
     )
@@ -105,7 +106,7 @@ def delete_file_from_s3(file_key):
     s3_client = get_s3_client()
     try:
         response = s3_client.delete_object(
-            Bucket=MINIO_BUCKET_CAMPAIGN,
+            Bucket=MINIO_BUCKET_FEEDBACK,
             Key=file_key,
         )
         return response
@@ -120,19 +121,18 @@ def delete_file_from_s3(file_key):
 
 def generate_file_key(owner_type, owner_id, filename):
     """
-    Generate a unique file key for S3 storage.
+    Generate a feedback-scoped file key for S3 storage.
 
     Args:
-        owner_type: The type of owner (e.g., 'campaign', 'activity', 'participant')
+        owner_type: The type of owner resource
         owner_id: The UUID of the owner
         filename: The original filename
 
     Returns:
-        A unique file key string
+        A file key string
     """
-    from uuid6 import uuid7
-
-    return f"{owner_type}/{owner_id}/{uuid7()}/{filename}"
+    sanitized_filename = os.path.basename(filename)
+    return f"{owner_id}/{sanitized_filename}"
 
 
 def get_user_display_name(user):

@@ -1,564 +1,1039 @@
 name: envirolytics
 
 services:
-  # --- AUTH DATABASE ---
-  auth-db:
-    image: postgres:17-alpine
-    container_name: auth-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${AUTH_DB_NAME:-auth_db}
-      POSTGRES_USER: ${AUTH_DB_USER:-auth_user}
-      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
-    volumes:
-      - auth_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    ports:
-      - "5432:5432"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${AUTH_DB_USER:-auth_user} -d ${AUTH_DB_NAME:-auth_db}",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # --- AUTH DATABASE ---
+    auth-db:
+        image: postgres:17-alpine
+        container_name: auth-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${AUTH_DB_NAME:-auth_db}
+            POSTGRES_USER: ${AUTH_DB_USER:-auth_user}
+            POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+        volumes:
+            - auth_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5432:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${AUTH_DB_USER:-auth_user} -d ${AUTH_DB_NAME:-auth_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- CAMPAIGN DATABASE ---
-  campaign-db:
-    image: postgres:17-alpine
-    container_name: campaign-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${CAMPAIGN_DB_NAME:-campaign_db}
-      POSTGRES_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-      POSTGRES_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
-    volumes:
-      - campaign_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    ports:
-      - "5433:5432"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${CAMPAIGN_DB_USER:-campaign_user} -d ${CAMPAIGN_DB_NAME:-campaign_db}",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # --- CAMPAIGN DATABASE ---
+    campaign-db:
+        image: postgres:17-alpine
+        container_name: campaign-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${CAMPAIGN_DB_NAME:-campaign_db}
+            POSTGRES_USER: ${CAMPAIGN_DB_USER:-campaign_user}
+            POSTGRES_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+        volumes:
+            - campaign_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5433:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${CAMPAIGN_DB_USER:-campaign_user} -d ${CAMPAIGN_DB_NAME:-campaign_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- FORECAST DATABASE ---
-#   forecast-db:
-#     image: postgres:17-alpine
-#     container_name: forecast-db
-#     restart: unless-stopped
-#     environment:
-#       POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
-#       POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
-#       POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-#     volumes:
-#       - forecast_db_data:/var/lib/postgresql/data
-#     networks:
-#       - app-network
-#     ports:
-#       - "5434:5432"
-#     healthcheck:
-#       test:
-#         [
-#           "CMD-SHELL",
-#           "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}",
-#         ]
-#       interval: 5s
-#       timeout: 5s
-#       retries: 5
-# 
-#   # --- FEEDBACK DATABASE ---
-  feedback-db:
-    image: postgres:17-alpine
-    container_name: feedback-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${FEEDBACK_DB_NAME:-feedback_db}
-      POSTGRES_USER: ${FEEDBACK_DB_USER:-feedback_user}
-      POSTGRES_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
-    volumes:
-      - feedback_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    ports:
-      - "5435:5432"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${FEEDBACK_DB_USER:-feedback_user} -d ${FEEDBACK_DB_NAME:-feedback_db}",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # --- FORECAST DATABASE ---
+    forecast-db:
+        image: postgres:17-alpine
+        container_name: forecast-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
+            POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
+            POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+        volumes:
+            - forecast_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5434:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- WEATHER DATABASE ---
-  weather-db:
-    image: postgres:17-alpine
-    container_name: weather-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${WEATHER_DB_NAME:-weather}
-      POSTGRES_USER: ${WEATHER_DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
-    volumes:
-      - weather_db_data:/var/lib/postgresql/data
-    networks:
-      - app-network
-    ports:
-      - "5436:5432"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${WEATHER_DB_USER:-postgres} -d ${WEATHER_DB_NAME:-weather}",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # --- FEEDBACK DATABASE ---
+    feedback-db:
+        image: postgres:17-alpine
+        container_name: feedback-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${FEEDBACK_DB_NAME:-feedback_db}
+            POSTGRES_USER: ${FEEDBACK_DB_USER:-feedback_user}
+            POSTGRES_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+        volumes:
+            - feedback_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5435:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${FEEDBACK_DB_USER:-feedback_user} -d ${FEEDBACK_DB_NAME:-feedback_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # ==========================================
-  # MIGRATION SERVICES (Run once, then exit)
-  # ==========================================
+    # --- WEATHER DATABASE ---
+    weather-db:
+        image: postgres:17-alpine
+        container_name: weather-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${WEATHER_DB_NAME:-weather}
+            POSTGRES_USER: ${WEATHER_DB_USER:-postgres}
+            POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+        volumes:
+            - weather_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5436:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${WEATHER_DB_USER:-postgres} -d ${WEATHER_DB_NAME:-weather}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- AUTH MIGRATION SERVICE ---
-  auth-migrate:
-    build:
-      context: ./services/auth-service
-      dockerfile: ./Dockerfile
-    container_name: auth-migrate
-    restart: "no"
-    environment:
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${AUTH_DB_NAME:-auth_db}
-      DB_USER: ${AUTH_DB_USER:-auth_user}
-      DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
-      DB_HOST: auth-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: iam
-    volumes:
-      - ./services/auth-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      auth-db:
-        condition: service_healthy
-    networks:
-      - app-network
-    command: /app/start-migrate.sh
+    # --- SOLUTIONS DATABASE ---
+    solutions-db:
+        image: postgres:17-alpine
+        container_name: solutions-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
+            POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+        volumes:
+            - solutions_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5437:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  # --- CAMPAIGN MIGRATION SERVICE ---
-  campaign-migrate:
-    build:
-      context: ./services/campaign-service
-      dockerfile: ./Dockerfile
-    container_name: campaign-migrate
-    restart: "no"
-    environment:
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
-      DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-      DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
-      DB_HOST: campaign-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: campaign
-    volumes:
-      - ./services/campaign-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      campaign-db:
-        condition: service_healthy
-    networks:
-      - app-network
-    command: /app/start-migrate.sh
+    # --- KAFKA (KRaft mode, no Zookeeper) ---
+    kafka:
+        image: apache/kafka:3.9.0
+        container_name: kafka
+        restart: unless-stopped
+        environment:
+            KAFKA_NODE_ID: 1
+            KAFKA_PROCESS_ROLES: broker,controller
+            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+            KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+            KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+            KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+            KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+            KAFKA_NUM_PARTITIONS: 3
+            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+            KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+            CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+        volumes:
+            - kafka_data:/var/lib/kafka/data
+        networks:
+            - app-network
+        ports:
+            - '29092:29092'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1',
+                ]
+            interval: 10s
+            timeout: 10s
+            retries: 10
 
-  # --- FORECAST MIGRATION SERVICE ---
-#   # forecast-migrate:
-#   #   build:
-#   #     context: ./services/forecast-service
-#   #     dockerfile: ./Dockerfile
-#   #   container_name: forecast-migrate
-#   #   restart: "no"
-#   #   environment:
-#   #     DEBUG: ${DEBUG:-True}
-#   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-#   #     DB_ENGINE: django.db.backends.postgresql
-#   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-#   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
-#   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-#   #     DB_HOST: forecast-db
-#   #     DB_PORT: 5432
-#   #   volumes:
-#   #     - ./services/forecast-service:/app
-#   #     - ./shared:/app/shared
-#   #   depends_on:
-#   #     forecast-db:
-#   #       condition: service_healthy
-#   #   networks:
-#   #     - app-network
-#   #   command: /app/start-migrate.sh
-# 
-#   # --- FEEDBACK MIGRATION SERVICE ---
-  feedback-migrate:
-    build:
-      context: ./services/feedback-service
-      dockerfile: ./Dockerfile
-    container_name: feedback-migrate
-    restart: "no"
-    environment:
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
-      DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
-      DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
-      DB_HOST: feedback-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: feedback
-    volumes:
-      - ./services/feedback-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      feedback-db:
-        condition: service_healthy
-    networks:
-      - app-network
-    command: /app/start-migrate.sh
+    # ==========================================
+    # MIGRATION SERVICES (Run once, then exit)
+    # ==========================================
 
-  # --- WEATHER MIGRATION SERVICE ---
-  weather-migrate:
-    build:
-      context: ./services/weather-service
-      dockerfile: ./Dockerfile
-    container_name: weather-migrate
-    restart: "no"
-    environment:
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${WEATHER_DB_NAME:-weather}
-      DB_USER: ${WEATHER_DB_USER:-postgres}
-      DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
-      DB_HOST: weather-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
-      MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: weather
-      WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
-    volumes:
-      - ./services/weather-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      weather-db:
-        condition: service_healthy
-    networks:
-      - app-network
-    command: /app/start-migrate.sh
+    # --- AUTH MIGRATION SERVICE ---
+    auth-migrate:
+        build:
+            context: .
+            dockerfile: ./services/auth-service/Dockerfile
+        container_name: auth-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # ==========================================
-  # APP SERVICES (App Server ONLY - no migrations)
-  # ==========================================
+    # --- CAMPAIGN MIGRATION SERVICE ---
+    campaign-migrate:
+        build:
+            context: .
+            dockerfile: ./services/campaign-service/Dockerfile
+        container_name: campaign-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
+            DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
+            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+            DB_HOST: campaign-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: campaign
+        volumes:
+            - ./services/campaign-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            campaign-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # --- AUTH SERVICE (DJANGO) ---
-  auth-service:
-    build:
-      context: ./services/auth-service
-      dockerfile: ./Dockerfile
-    container_name: auth-service
-    restart: on-failure
-    environment:
-      APP_PORT: 8000
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${AUTH_DB_NAME:-auth_db}
-      DB_USER: ${AUTH_DB_USER:-auth_user}
-      DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
-      DB_HOST: auth-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: iam
-    volumes:
-      - ./services/auth-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      auth-db:
-        condition: service_healthy
-      auth-migrate:
-        condition: service_completed_successfully
-    networks:
-      - app-network
+    # --- FORECAST MIGRATION SERVICE ---
+    forecast-migrate:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # --- CAMPAIGN SERVICE (DJANGO) ---
-  campaign-service:
-    build:
-      context: ./services/campaign-service
-      dockerfile: ./Dockerfile
-    container_name: campaign-service
-    restart: on-failure
-    environment:
-      APP_PORT: 8001
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
-      DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-      DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
-      DB_HOST: campaign-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: campaign
-    volumes:
-      - ./services/campaign-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      campaign-db:
-        condition: service_healthy
-      campaign-migrate:
-        condition: service_completed_successfully
-    networks:
-      - app-network
+    # --- FEEDBACK MIGRATION SERVICE ---
+    feedback-migrate:
+        build:
+            context: .
+            dockerfile: ./services/feedback-service/Dockerfile
+        container_name: feedback-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
+            DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
+            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+            DB_HOST: feedback-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: feedback
+        volumes:
+            - ./services/feedback-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            feedback-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
-#   # forecast-service:
-#   #   build:
-#   #     context: ./services/forecast-service
-#   #     dockerfile: ./Dockerfile
-#   #   container_name: forecast-service
-#   #   restart: on-failure
-#   #   environment:
-#   #     APP_PORT: 8002
-#   #     DEBUG: ${DEBUG:-True}
-#   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-#   #     DB_ENGINE: django.db.backends.postgresql
-#   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-#   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
-#   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-#   #     DB_HOST: forecast-db
-#   #     DB_PORT: 5432
-#   #   volumes:
-#   #     - ./services/forecast-service:/app
-#   #     - ./shared:/app/shared
-#   #   depends_on:
-#   #     forecast-db:
-#   #       condition: service_healthy
-#   #     forecast-migrate:
-#   #       condition: service_completed_successfully
-#   #   networks:
-#   #     - app-network
-# 
-#   # --- FEEDBACK SERVICE (DJANGO) ---
-  feedback-service:
-    build:
-      context: ./services/feedback-service
-      dockerfile: ./Dockerfile
-    container_name: feedback-service
-    restart: on-failure
-    environment:
-      APP_PORT: 8003
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
-      DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
-      DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
-      DB_HOST: feedback-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: http://minio:9000
-      MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: feedback
-    volumes:
-      - ./services/feedback-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      feedback-db:
-        condition: service_healthy
-      feedback-migrate:
-        condition: service_completed_successfully
-    networks:
-      - app-network
+    # --- WEATHER MIGRATION SERVICE ---
+    weather-migrate:
+        build:
+            context: .
+            dockerfile: ./services/weather-service/Dockerfile
+        container_name: weather-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WEATHER_DB_NAME:-weather}
+            DB_USER: ${WEATHER_DB_USER:-postgres}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+            DB_HOST: weather-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: weather
+            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+        volumes:
+            - ./services/weather-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            weather-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # --- WEATHER SERVICE (DJANGO) ---
-  weather-service:
-    build:
-      context: ./services/weather-service
-      dockerfile: ./Dockerfile
-    container_name: weather-service
-    restart: on-failure
-    environment:
-      APP_PORT: 8004
-      DEBUG: ${DEBUG:-True}
-      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-      DB_ENGINE: django.db.backends.postgresql
-      DB_NAME: ${WEATHER_DB_NAME:-weather}
-      DB_USER: ${WEATHER_DB_USER:-postgres}
-      DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
-      DB_HOST: weather-db
-      DB_PORT: 5432
-      MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL}
-      MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL}
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_NAME: weather
-      SPECTACULAR_SERVER_URL: "http://localhost"
-      WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
-    volumes:
-      - ./services/weather-service:/app
-      - ./shared:/app/shared
-    depends_on:
-      weather-db:
-        condition: service_healthy
-      weather-migrate:
-        condition: service_completed_successfully
-    networks:
-      - app-network
+    # --- SOLUTIONS MIGRATION SERVICE ---
+    solutions-migrate:
+        build:
+            context: .
+            dockerfile: ./services/solutions-service/Dockerfile
+        container_name: solutions-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+            DB_HOST: solutions-db
+            DB_PORT: 5432
+            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+            GROQ_API_KEY: ${GROQ_API_KEY:-}
+            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+        volumes:
+            - ./services/solutions-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            solutions-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
 
-  # --- APACHE NIFI (Data Ingestion Pipeline) ---
-  nifi:
-    image: apache/nifi:2.8.0
-    container_name: nifi
-    restart: unless-stopped
-    environment:
-      # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
-      - NIFI_WEB_HTTP_PORT=8080
-      - NIFI_WEB_HTTP_HOST=0.0.0.0
-      # Enable NiFi HTTPS listener on 8443 so nginx can proxy to it
-      - NIFI_WEB_HTTPS_PORT=8443
-      - NIFI_WEB_HTTPS_HOST=0.0.0.0
+    # ==========================================
+    # APP SERVICES (App Server ONLY - no migrations)
+    # ==========================================
 
-      # --- CẤU HÌNH PROXY (Quan trọng để NiFi tin tưởng Nginx) ---
-      - NIFI_WEB_PROXY_HOST=localhost:443
-      - NIFI_WEB_PROXY_CONTEXT_PATH=/nifi
+    # --- AUTH SERVICE (DJANGO) ---
+    auth-service:
+        build:
+            context: .
+            dockerfile: ./services/auth-service/Dockerfile
+        container_name: auth-service
+        restart: on-failure
+        env_file:
+            - ./.env
+            - ./services/auth-service/.env
+        environment:
+            APP_PORT: 8000
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+            OTEL_SERVICE_NAME: auth-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+            auth-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
 
-      # --- TÀI KHOẢN ĐĂNG NHẬP ---
-      - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USER:-admin}
-      - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:-admin123456789}
+    auth-audit-consumer:
+        build:
+            context: .
+            dockerfile: ./services/auth-service/Dockerfile
+        container_name: auth-audit-consumer
+        restart: on-failure
+        environment:
+            APP_PORT: 8000
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+            OTEL_SERVICE_NAME: auth-audit-consumer
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: python manage.py consume_audit_logs
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+            auth-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
 
-      # --- TỐI ƯU TÀI NGUYÊN ---
-      - NIFI_JVM_HEAP_INIT=1g
-      - NIFI_JVM_HEAP_MAX=2g
+    auth-snapshot-cron:
+        build:
+            context: .
+            dockerfile: ./services/auth-service/Dockerfile
+        container_name: auth-snapshot-cron
+        restart: on-failure
+        environment:
+            APP_PORT: 8000
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${AUTH_DB_NAME:-auth_db}
+            DB_USER: ${AUTH_DB_USER:-auth_user}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_HOST: auth-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: iam
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
+            KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
+            KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+            PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+            OTEL_SERVICE_NAME: auth-snapshot-cron
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: >
+            sh -c "
+            apt-get update && apt-get install -y --no-install-recommends cron &&
+            rm -rf /var/lib/apt/lists/* &&
+            cp /app/crontab /etc/cron.d/auth-snapshot-refresh &&
+            chmod 0644 /etc/cron.d/auth-snapshot-refresh &&
+            crontab /etc/cron.d/auth-snapshot-refresh &&
+            cron -f
+            "
+        volumes:
+            - ./services/auth-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            auth-db:
+                condition: service_healthy
+            auth-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
 
-      # --- BIẾN MÔI TRƯỜNG WEATHER API ---
-      - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY}
-      - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
-      - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
-      - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:-change-me-in-production}
-    volumes:
-      - nifi_data:/opt/nifi/nifi-current/data
-      - ./nifi/logs:/opt/nifi/nifi-current/logs
-      - ./nifi/templates:/opt/nifi/nifi-current/templates
-    networks:
-      - app-network
+    # --- CAMPAIGN SERVICE (DJANGO) ---
+    campaign-service:
+        build:
+            context: .
+            dockerfile: ./services/campaign-service/Dockerfile
+        container_name: campaign-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8001
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            ALLOWED_HOSTS: ${CAMPAIGN_ALLOWED_HOSTS:-localhost,127.0.0.1,campaign-service}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
+            DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
+            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+            DB_HOST: campaign-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: campaign
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            OTEL_SERVICE_NAME: campaign-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/campaign-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            campaign-db:
+                condition: service_healthy
+            campaign-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
 
-  minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
-    container_name: minio-storage
-    restart: unless-stopped
-    # Khởi động server và mở giao diện quản lý (Console)
-    command: server /data --console-address ":9001"
-    environment:
-      # Thiết lập tài khoản root (tương tự như AWS Access Key / Secret Key)
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-    volumes:
-      - minio_data:/data # Mount volume để không mất dữ liệu khi restart container
-    networks:
-      - app-network
-    ports:
-      - "9000:9000" # Port API (Backend Django kết nối vào đây)
-      - "9001:9001" # Port Console (Bạn truy cập web admin qua browser)
+    # --- FORECAST SERVICE (DJANGO) ---
+    forecast-service:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8002
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            ALLOWED_HOSTS: ${FORECAST_ALLOWED_HOSTS:-localhost,127.0.0.1,forecast-service}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            SPECTACULAR_SERVER_URL: ${FORECAST_SPECTACULAR_SERVER_URL:-http://localhost:8002}
+            OTEL_SERVICE_NAME: forecast-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
 
-  createbuckets:
-    image: minio/mc
-    depends_on:
-      - minio
-    networks:
-      - app-network
-    entrypoint: >
-      /bin/sh -c "
-      echo 'Waiting for MinIO...';
-      until /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadminpassword}; do
-        echo 'MinIO not ready yet, retrying...';
-        sleep 2;
-      done;
+    forecast-redis:
+        image: redis:7-alpine
+        container_name: forecast-redis
+        restart: unless-stopped
+        volumes:
+            - forecast_redis_data:/data
+        networks:
+            - app-network
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 10s
+            timeout: 5s
+            retries: 5
 
-      /usr/bin/mc mb --ignore-existing myminio/iam;
-      /usr/bin/mc mb --ignore-existing myminio/campaign;
-      /usr/bin/mc mb --ignore-existing myminio/feedback;
+    forecast-celery-worker:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-celery-worker
+        restart: on-failure
+        command: python -m celery -A config worker --loglevel=info
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            OTEL_SERVICE_NAME: forecast-celery-worker
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+
+    forecast-celery-beat:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-celery-beat
+        restart: on-failure
+        command: python -m celery -A config beat --loglevel=info
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            OTEL_SERVICE_NAME: forecast-celery-beat
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+
+    # --- FEEDBACK SERVICE (DJANGO) ---
+    feedback-service:
+        build:
+            context: .
+            dockerfile: ./services/feedback-service/Dockerfile
+        container_name: feedback-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8003
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
+            DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
+            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+            DB_HOST: feedback-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: http://minio:9000
+            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: feedback
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            OTEL_SERVICE_NAME: feedback-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/feedback-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            feedback-db:
+                condition: service_healthy
+            feedback-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    # --- WEATHER SERVICE (DJANGO) ---
+    weather-service:
+        build:
+            context: .
+            dockerfile: ./services/weather-service/Dockerfile
+        container_name: weather-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8004
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WEATHER_DB_NAME:-weather}
+            DB_USER: ${WEATHER_DB_USER:-postgres}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+            DB_HOST: weather-db
+            DB_PORT: 5432
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_BUCKET_NAME: weather
+            SPECTACULAR_SERVER_URL: 'http://localhost'
+            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            OTEL_SERVICE_NAME: weather-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/weather-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            weather-db:
+                condition: service_healthy
+            weather-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    # --- SOLUTIONS SERVICE (DJANGO) ---
+    solutions-service:
+        build:
+            context: .
+            dockerfile: ./services/solutions-service/Dockerfile
+        container_name: solutions-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8006
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+            DB_HOST: solutions-db
+            DB_PORT: 5432
+            SPECTACULAR_SERVER_URL: ${SOLUTIONS_SPECTACULAR_SERVER_URL:-http://localhost}
+            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+            GROQ_API_KEY: ${GROQ_API_KEY:-}
+            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            OTEL_SERVICE_NAME: solutions-service
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/solutions-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            solutions-db:
+                condition: service_healthy
+            solutions-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    # --- APACHE NIFI (Data Ingestion Pipeline) ---
+    nifi:
+        image: apache/nifi:2.8.0
+        container_name: nifi
+        restart: unless-stopped
+        environment:
+            # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
+            - NIFI_WEB_HTTP_PORT=8080
+            - NIFI_WEB_HTTP_HOST=0.0.0.0
+            # Enable NiFi HTTPS listener on 8443 so nginx can proxy to it
+            - NIFI_WEB_HTTPS_PORT=8443
+            - NIFI_WEB_HTTPS_HOST=0.0.0.0
+
+            # --- CẤU HÌNH PROXY (Quan trọng để NiFi tin tưởng Nginx) ---
+            - NIFI_WEB_PROXY_HOST=localhost:443
+            - NIFI_WEB_PROXY_CONTEXT_PATH=/nifi
+
+            # --- TÀI KHOẢN ĐĂNG NHẬP ---
+            - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USER:-admin}
+            - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:-admin123456789}
+
+            # --- TỐI ƯU TÀI NGUYÊN ---
+            - NIFI_JVM_HEAP_INIT=1g
+            - NIFI_JVM_HEAP_MAX=2g
+
+            # --- BIẾN MÔI TRƯỜNG WEATHER API ---
+            - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY:-}
+            - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
+            - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
+            - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:-change-me-in-production}
+        volumes:
+            - nifi_data:/opt/nifi/nifi-current/data
+            - ./nifi/logs:/opt/nifi/nifi-current/logs
+            - ./nifi/templates:/opt/nifi/nifi-current/templates
+        networks:
+            - app-network
+
+    minio:
+        image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
+        container_name: minio-storage
+        restart: unless-stopped
+        # Khởi động server và mở giao diện quản lý (Console)
+        command: server /data --console-address ":9001"
+        environment:
+            # Thiết lập tài khoản root (tương tự như AWS Access Key / Secret Key)
+            MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+        volumes:
+            - minio_data:/data # Mount volume để không mất dữ liệu khi restart container
+        networks:
+            - app-network
+        ports:
+            - '9000:9000' # Port API (Backend Django kết nối vào đây)
+            - '9001:9001' # Port Console (Bạn truy cập web admin qua browser)
+
+    createbuckets:
+        image: minio/mc
+        depends_on:
+            - minio
+        networks:
+            - app-network
+        entrypoint: >
+            /bin/sh -c "
+            echo 'Waiting for MinIO...';
+            until /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadminpassword}; do
+              echo 'MinIO not ready yet, retrying...';
+              sleep 2;
+            done;
+
+            /usr/bin/mc mb --ignore-existing myminio/iam;
+            /usr/bin/mc mb --ignore-existing myminio/campaign;
+            /usr/bin/mc mb --ignore-existing myminio/feedback;
+            /usr/bin/mc mb --ignore-existing myminio/weather;
 
 
-      /usr/bin/mc anonymous set download myminio/iam;
-      /usr/bin/mc anonymous set download myminio/campaign;
-      /usr/bin/mc anonymous set download myminio/feedback;
+            /usr/bin/mc anonymous set download myminio/iam;
+            /usr/bin/mc anonymous set download myminio/campaign;
+            /usr/bin/mc anonymous set download myminio/feedback;
+            /usr/bin/mc anonymous set download myminio/weather;
 
-      echo 'Done.'; exit 0;"
-    restart: "no"
+            echo 'Done.'; exit 0;"
+        restart: 'no'
 
-  # --- NGINX GATEWAY ---
-  nginx:
-    image: nginx:alpine
-    container_name: nginx-gateway
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
-      - ./nginx/certs:/etc/nginx/certs:ro
-    depends_on:
-      - auth-service
-      - campaign-service
-      - feedback-service
-      - weather-service
-    networks:
-      - app-network
+    # --- JAEGER ---
+    jaeger:
+        image: jaegertracing/all-in-one:1.62.0
+        container_name: jaeger
+        restart: unless-stopped
+        environment:
+            COLLECTOR_OTLP_ENABLED: 'true'
+        ports:
+            - '16686:16686'
+            - '4317:4317'
+            - '4318:4318'
+        networks:
+            - app-network
+
+    # --- PROMETHEUS ---
+    prometheus:
+        image: prom/prometheus:v2.53.3
+        container_name: prometheus
+        restart: unless-stopped
+        command:
+            - '--config.file=/etc/prometheus/prometheus.yml'
+            - '--storage.tsdb.path=/prometheus'
+            - '--storage.tsdb.retention.time=15d'
+            - '--web.enable-lifecycle'
+        volumes:
+            - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+            - prometheus_data:/prometheus
+        ports:
+            - '9090:9090'
+        networks:
+            - app-network
+
+    # --- GRAFANA ---
+    grafana:
+        image: grafana/grafana:11.2.0
+        container_name: grafana
+        restart: unless-stopped
+        environment:
+            GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost/grafana/}
+            GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
+            GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+            GF_USERS_ALLOW_SIGN_UP: 'false'
+            GF_AUTH_ANONYMOUS_ENABLED: 'true'
+            GF_AUTH_ANONYMOUS_ORG_ROLE: 'Viewer'
+            GF_SECURITY_ALLOW_EMBEDDING: 'true'
+            GF_METRICS_ENABLED: 'true'
+        volumes:
+            - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+            - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+            - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+            - grafana_data:/var/lib/grafana
+        depends_on:
+            - prometheus
+            - jaeger
+        ports:
+            - '3000:3000'
+        networks:
+            - app-network
+
+    # --- NGINX GATEWAY ---
+    nginx:
+        image: nginx:alpine
+        container_name: nginx-gateway
+        restart: unless-stopped
+        ports:
+            - '80:80'
+            - '443:443'
+        volumes:
+            - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
+            - ./nginx/certs:/etc/nginx/certs:ro
+        depends_on:
+            - auth-service
+            - campaign-service
+            - feedback-service
+            - weather-service
+            - solutions-service
+            - grafana
+        networks:
+            - app-network
 
 # --- NETWORKS ---
 networks:
-  app-network:
-    driver: bridge
+    app-network:
+        driver: bridge
 
 # --- VOLUMES ---
 volumes:
-  auth_db_data:
-  campaign_db_data:
-  forecast_db_data:
-  feedback_db_data:
-  weather_db_data:
+    auth_db_data:
+    campaign_db_data:
+    forecast_db_data:
+    forecast_redis_data:
+    feedback_db_data:
+    weather_db_data:
+    solutions_db_data:
+    kafka_data:
 
-  minio_data:
-  nifi_data:
+    minio_data:
+    nifi_data:
+    prometheus_data:
+    grafana_data:

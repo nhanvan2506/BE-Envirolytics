@@ -1,93 +1,103 @@
-# # test_predict.py
-# import os
-# import torch
-# import torch.nn as nn
-# import torch.nn.functional as F
-# from torch_geometric.nn import GCNConv
-# import numpy as np
-# from pathlib import Path
+import pandas as pd
+from sqlalchemy import create_engine, text
 
-# DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-# SEQ_LEN = 24
-# NUM_PROVINCES = 63
-# NUM_RAIN_CLASSES = 3
+# ── CONFIG ─────────────────────────────────────────────
+CSV_PATH = r"D:\HK252\Capstone_project\BE-Envirolytics\services\forecast-service\incremental_learning\data\processed_clean.csv"
 
-# MODEL_PATH = Path(__file__).parent / 'deep_learning' / 'models' / 'lstm_incremental.pth'
+DB_HOST = "localhost"
+DB_PORT = "5433"
+DB_NAME = "forecast_db"
+DB_USER = "forecast_user"
+DB_PASSWORD = "forecast_password"
 
-# class WeatherGNNLSTM(nn.Module):
-#     def __init__(self, n_nodes=63, n_feat=18, num_rain_classes=3):
-#         super().__init__()
-#         self.n_nodes = n_nodes
-#         self.num_rain_classes = num_rain_classes
-        
-#         self.node_emb = nn.Embedding(n_nodes, 16)
-#         self.gcn1 = GCNConv(n_feat + 16, 64)
-#         self.gcn2 = GCNConv(64, 48)
+TABLE_NAME = "weather_data"
 
-#         self.lstm = nn.LSTM(48 * n_nodes, 128, num_layers=2, batch_first=True, dropout=0.3)
-#         self.dropout = nn.Dropout(0.4)
-        
-#         self.head_temp = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, n_nodes))
-#         self.head_rain = nn.Sequential(nn.Linear(128, 64), nn.ReLU(), nn.Linear(64, n_nodes * num_rain_classes))
-    
-#     def forward(self, x, edge_index):
-#         B, T, N, Fdim = x.shape
-#         emb = self.node_emb(torch.arange(N, device=x.device)).unsqueeze(0).unsqueeze(0).repeat(B, T, 1, 1)
-#         x = torch.cat([x, emb], dim=-1)
-#         out = []
-#         for t in range(T):
-#             h = F.relu(self.gcn1(x[:, t], edge_index))
-#             h = F.relu(self.gcn2(h, edge_index))
-#             out.append(h)
-#         out = torch.stack(out, dim=1).reshape(B, T, -1)
-#         lstm_out, _ = self.lstm(out)
-#         last = self.dropout(lstm_out[:, -1])
-#         temp_pred = self.head_temp(last)
-#         rain_pred = self.head_rain(last)
-#         rain_pred = rain_pred.view(B, N, self.num_rain_classes)
-#         return temp_pred, rain_pred
+# ── 1. CONNECT DB ─────────────────────────────────────
+engine = create_engine(
+    f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+)
 
-# # Load model
-# print(f"Device: {DEVICE}")
-# print(f"Model path: {MODEL_PATH.resolve()}")
+# ── 2. LOAD CSV ───────────────────────────────────────
+print("Loading CSV...")
+df = pd.read_csv(CSV_PATH)
 
-# if not MODEL_PATH.exists():
-#     print("LỖI: Không tìm thấy file model!")
-#     exit(1)
+# ── 3. CLEAN & CONVERT ───────────────────────────────
+print("Processing timestamp...")
+df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
 
-# model = WeatherGNNLSTM().to(DEVICE)
-# state_dict = torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True)
-# model.load_state_dict(state_dict)
-# model.eval()
+# drop rows lỗi timestamp
+df = df.dropna(subset=["timestamp"])
 
-# print("Model loaded thành công!")
+# ── 4. FILTER (Feb + Mar 2026) ───────────────────────
+print("Filtering data (02 & 03 - 2026)...")
+df_filtered = df[
+    (df["timestamp"].dt.year == 2026) &
+    (df["timestamp"].dt.month.isin([2, 3]))
+].copy()
 
-# # Tạo dữ liệu giả để test predict
-# fake_input = np.random.randn(SEQ_LEN, NUM_PROVINCES, 18).astype(np.float32)  # shape (24, 63, 18)
+REQUIRED_COLUMNS = [
+    "timestamp", "province",
+    "temperature_2m", "relative_humidity_2m", "dew_point_2m",
+    "surface_pressure", "cloud_cover_mid", "cloud_cover_high",
+    "wind_speed_10m", "wind_gusts_10m", "rain"
+]
 
-# # Tạo edge_index giả (đơn giản hóa để test)
-# edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long, device=DEVICE)  # graph nhỏ để test
+df_filtered = df_filtered[REQUIRED_COLUMNS]
 
-# x_tensor = torch.tensor(fake_input).unsqueeze(0).to(DEVICE)  # (1, 24, 63, 18)
+print(f"Filtered rows: {len(df_filtered):,}")
 
-# with torch.no_grad():
-#     temp_pred, rain_pred = model(x_tensor, edge_index)
+if df_filtered.empty:
+    print("No data to insert. Exiting.")
+    exit()
 
-# print("\nKết quả dự đoán mẫu:")
-# print("Temperature predictions (cho 63 tỉnh):", temp_pred.cpu().numpy().flatten()[:5], "...")  # in 5 giá trị đầu
-# print("Rain class probabilities shape:", rain_pred.shape)  # nên là (1, 63, 3)
-# print("Test thành công!")
+# ── 5. REMOVE DUPLICATES (LOCAL) ─────────────────────
+print("Dropping duplicates in CSV...")
+df_filtered = df_filtered.drop_duplicates(subset=["province", "timestamp"])
 
-# test_data.py
-import numpy as np
-from deep_learning.predictor import predictor  # import đúng đường dẫn
+# ── 6. ENSURE UNIQUE CONSTRAINT IN DB ────────────────
+print("Ensuring unique constraint...")
+with engine.connect() as conn:
+    conn.execute(text(f"""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'unique_province_time'
+            ) THEN
+                ALTER TABLE {TABLE_NAME}
+                ADD CONSTRAINT unique_province_time
+                UNIQUE (province, timestamp);
+            END IF;
+        END$$;
+    """))
+    conn.commit()
 
-# Giả lập input gần giống dữ liệu thời tiết (scaled)
-# Bạn có thể thay bằng dữ liệu thật từ CSV hoặc DB
-sample_input = np.random.normal(loc=0, scale=1, size=(24, 63, 18)).astype(np.float32)
-# Hoặc load từ file nếu có:
-# sample_input = np.load('some_sample.npy')
+# ── 7. INSERT DATA (SAFE) ────────────────────────────
+print("Inserting data into DB...")
 
-result = predictor.predict(sample_input)
-print("Dự đoán mẫu:")
-print(result)
+# dùng temp table để insert an toàn
+temp_table = "temp_weather_upload"
+
+df_filtered.to_sql(temp_table, engine, if_exists="replace", index=False)
+
+with engine.connect() as conn:
+    conn.execute(text(f"""
+        INSERT INTO {TABLE_NAME} (
+            timestamp, province,
+            temperature_2m, relative_humidity_2m, dew_point_2m,
+            surface_pressure, cloud_cover_mid, cloud_cover_high,
+            wind_speed_10m, wind_gusts_10m, rain
+        )
+        SELECT
+            timestamp, province,
+            temperature_2m, relative_humidity_2m, dew_point_2m,
+            surface_pressure, cloud_cover_mid, cloud_cover_high,
+            wind_speed_10m, wind_gusts_10m, rain
+        FROM {temp_table}
+        ON CONFLICT (province, timestamp) DO NOTHING;
+    """))
+
+    conn.execute(text(f"DROP TABLE {temp_table};"))
+    conn.commit()
+
+print("✅ Done inserting data!")

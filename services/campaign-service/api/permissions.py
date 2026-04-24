@@ -3,12 +3,25 @@ import logging
 from rest_framework import permissions
 
 logger = logging.getLogger(__name__)
+CANONICAL_ADMIN_ROLE = "admin"
+
+
+def normalize_role_name(role):
+    if role is None:
+        return None
+    return str(role).strip().casefold()
+
+
+
+def is_admin_user(user) -> bool:
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and normalize_role_name(getattr(user, "role", None)) == CANONICAL_ADMIN_ROLE
+    )
 
 
 class IsAdmin(permissions.BasePermission):
-    """
-    Allows access only to users with the 'Admin' role.
-    """
+    """Allow access only to authenticated users with the canonical admin role."""
 
     def has_permission(self, request, view):
         if not hasattr(request, "user") or not request.user:
@@ -17,21 +30,19 @@ class IsAdmin(permissions.BasePermission):
             )
             return False
 
-        is_authenticated = getattr(request.user, "is_authenticated", False)
-        role = getattr(request.user, "role", None)
         user_id = getattr(request.user, "id", "unknown")
-
-        if not is_authenticated:
+        if not getattr(request.user, "is_authenticated", False):
             logger.warning(
                 f"IsAdmin permission denied: User not authenticated. "
                 f"User ID: {user_id}, View: {view.__class__.__name__}"
             )
             return False
 
-        if role != "Admin":
+        if not is_admin_user(request.user):
+            role = getattr(request.user, "role", None)
             logger.warning(
                 f"IsAdmin permission DENIED for user {user_id}: "
-                f"Required role: 'Admin', Got role: '{role}'. "
+                f"Required canonical role: '{CANONICAL_ADMIN_ROLE}', Got role: '{role}'. "
                 f"View: {view.__class__.__name__}, Method: {request.method}, "
                 f"Path: {request.path}"
             )
@@ -192,7 +203,7 @@ class IsOwnerOrAdmin(permissions.BasePermission):
         user_id = getattr(request.user, "id", "unknown")
 
         # Admin can do anything
-        if user_role == "Admin":
+        if is_admin_user(request.user):
             logger.info(
                 f"IsOwnerOrAdmin object permission granted for admin user {user_id}"
             )

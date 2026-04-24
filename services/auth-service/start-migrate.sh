@@ -14,6 +14,17 @@ MAX_ATTEMPTS=30
 ATTEMPT=1
 WAIT_SECONDS=2
 
+echo "🔍 Verifying bundled shared package for auth-service migrations..."
+python - <<'PY'
+import importlib.util
+from pathlib import Path
+
+shared_dir = Path("/app/shared")
+shared_files = sorted(path.name for path in shared_dir.iterdir()) if shared_dir.exists() else []
+print(f"shared dir exists={shared_dir.exists()} files={shared_files}")
+print(f"shared.kafka_producer importable={importlib.util.find_spec('shared.kafka_producer') is not None}")
+PY
+
 echo "🔄 Waiting for database at $DB_HOST:$DB_PORT..."
 
 while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do

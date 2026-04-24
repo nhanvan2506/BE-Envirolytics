@@ -1,18 +1,15 @@
 from django.urls import path
 
-from .views import HealthCheckView
+from .monitoring import MonitoringSummaryView
+from .views import HealthCheckView, predict, predict_air
 
 urlpatterns = [
-    # ============================================================
-    # HEALTH CHECK ENDPOINTS
-    # ============================================================
-    # Health check for the forecast service
-    # GET /api/forecast/health/
+    path("", predict, name="predict"),
+    path("air/", predict_air, name="predict-air"),
     path("health/", HealthCheckView.as_view(), name="forecast-health"),
-    # ============================================================
-    # FORECAST ENDPOINTS
-    # ============================================================
-    # Forecast endpoints are handled by deep_learning.api.urls
-    # See: /api/forecast/deep-learning/
-    # ============================================================
+    path(
+        "admin/monitoring-summary/",
+        MonitoringSummaryView.as_view(),
+        name="admin-monitoring-summary",
+    ),
 ]

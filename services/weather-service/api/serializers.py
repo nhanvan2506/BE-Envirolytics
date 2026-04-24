@@ -1,7 +1,7 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Air, DataProvider, Rainfall, Weather
+from .models import Air, AuditLog, DataProvider, Rainfall, Weather
 
 
 class DataProviderSerializer(serializers.ModelSerializer):
@@ -238,3 +238,22 @@ class RainfallSerializer(_BaseEnvironmentSerializer):
         if value < 0:
             raise serializers.ValidationError("acc_24h_mm must be non-negative.")
         return value
+
+
+class AuditLogReadSerializer(serializers.ModelSerializer):
+    """Read-only serializer for weather service audit log records."""
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "service_name",
+            "actor_id",
+            "action_code",
+            "target_entity",
+            "target_id",
+            "changes_json",
+            "ip_address",
+            "created_at",
+        ]
+        read_only_fields = fields

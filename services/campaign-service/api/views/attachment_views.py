@@ -20,6 +20,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
+from ..audit import build_instance_snapshot, log_audit_event
 from ..models import Activity, Attachment, Campaign, Participant
 from ..permissions import IsAuthenticated, IsLocalGovernment
 from ..serializers import (
@@ -56,6 +57,16 @@ class AttachmentUploadView(generics.CreateAPIView):
     serializer_class = AttachmentUploadSerializer
     permission_classes = [IsLocalGovernment]
     parser_classes = [MultiPartParser, FormParser]
+
+    def perform_create(self, serializer):
+        attachment = serializer.save()
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.attachment.create",
+            target_entity="Attachment",
+            target_id=attachment.id,
+            changes_json={"after": build_instance_snapshot(attachment)},
+        )
 
 
 class AttachmentListView(generics.ListAPIView):
@@ -232,8 +243,17 @@ class AttachmentDeleteView(generics.GenericAPIView):
         """
         Override default destroy to perform soft delete instead of hard delete.
         """
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
         user_id = getattr(self.request.user, "id", None)
         instance.soft_delete(user_id)
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.attachment.delete",
+            target_entity="Attachment",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 class AttachmentsByOwnerView(generics.ListAPIView):

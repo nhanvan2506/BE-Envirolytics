@@ -4,6 +4,7 @@ from datetime import datetime
 
 from django.conf import settings
 from django.db.models import Count, Exists, OuterRef, Q
+from django.utils.dateparse import parse_datetime
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -11,22 +12,25 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Feedback, FeedbackComment, FeedbackLike, Attachment
-from .permissions import IsAdmin, IsOwnerOrAdmin, IsAuthenticated
+from .audit import build_changes, build_instance_snapshot, log_audit_event
+from .models import AuditLog, Attachment, Feedback, FeedbackComment, FeedbackLike
+from .permissions import IsAdmin, IsAuthenticated, IsOwnerOrAdmin, is_admin_user
 from .serializers import (
-    FeedbackSerializer,
+    AttachmentSerializer,
+    AuditLogReadSerializer,
     FeedbackCommentSerializer,
     FeedbackLikeSerializer,
-    AttachmentSerializer,   
-    FeedbackModerationSerializer
+    FeedbackModerationSerializer,
+    FeedbackSerializer,
+    FeedbackSoftDeleteSerializer,
 )
 
 from .utils import (
-    calculate_file_hash, 
-    generate_file_key, 
-    upload_file_to_s3, 
+    calculate_file_hash,
     delete_file_from_s3,
-    get_user_display_name
+    generate_file_key,
+    get_user_display_name,
+    upload_file_to_s3,
 )
 
 # ============================================================================
@@ -59,12 +63,13 @@ class FeedbackListCreateView(generics.ListCreateAPIView):
         user = self.request.user
         user_id = getattr(user, 'id', None) if user and user.is_authenticated else None
         
-        # Nếu đã login: Thấy bài approved HOẶC bài do chính mình tạo (dù đang pending)
         if user_id:
-            queryset = Feedback.objects.filter(Q(status='approved') | Q(author_id=user_id))
-        # Nếu chưa login: Chỉ thấy bài đã được approved
+            queryset = Feedback.objects.filter(
+                Q(status='approved') | Q(author_id=user_id),
+                is_deleted=False,
+            )
         else:
-            queryset = Feedback.objects.filter(status='approved')
+            queryset = Feedback.objects.filter(status='approved', is_deleted=False)
         
         # Annotate with counts
         queryset = queryset.annotate(
@@ -105,22 +110,25 @@ class FeedbackListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         user = self.request.user
-        
-        # Đảm bảo user đã đăng nhập
+
         if not user or not user.is_authenticated:
             raise ValidationError({'detail': 'User is not authenticated'})
-            
+
         author_id = getattr(user, "id", None)
         if not author_id:
             raise ValidationError({'detail': 'User ID not found'})
-            
-        # Lưu feedback với thông tin user chuẩn xác
-        serializer.save(
+
+        feedback = serializer.save(
             author_id=author_id,
-            author_role=getattr(user, 'role', 'civilian'),  # Nhớ dùng 'civilian' thường khớp models
-            # Nếu model User của bạn có username/avatar thì dùng, không thì để trống
-            # author_name_snapshot=getattr(user, 'username', 'Unknown'),
-            )
+            author_role=getattr(user, 'role', 'civilian'),
+        )
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.create",
+            target_entity="Feedback",
+            target_id=feedback.id,
+            changes_json={"after": build_instance_snapshot(feedback)},
+        )
 
 
 class FeedbackDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -140,8 +148,18 @@ class FeedbackDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         user = self.request.user
         user_id = getattr(user, 'id', None) if user and user.is_authenticated else None
+
+        if is_admin_user(user):
+            queryset = Feedback.objects.all()
+        elif user_id:
+            queryset = Feedback.objects.filter(
+                Q(status='approved') | Q(author_id=user_id),
+                is_deleted=False,
+            )
+        else:
+            queryset = Feedback.objects.filter(status='approved', is_deleted=False)
         
-        queryset = Feedback.objects.annotate(
+        queryset = queryset.annotate(
             likes_count=Count('likes', distinct=True),
             comments_count=Count('comments', distinct=True),
         )
@@ -158,6 +176,31 @@ class FeedbackDetailView(generics.RetrieveUpdateDestroyAPIView):
         
         return queryset.prefetch_related('attachments', 'comments', 'likes')
 
+    def perform_update(self, serializer):
+        feedback = self.get_object()
+        before_snapshot = build_instance_snapshot(feedback)
+        updated_feedback = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_feedback)
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.update",
+            target_entity="Feedback",
+            target_id=updated_feedback.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.delete",
+            target_entity="Feedback",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
+
 
 class MyFeedbackListView(generics.ListAPIView):
     """
@@ -171,12 +214,12 @@ class MyFeedbackListView(generics.ListAPIView):
         user = self.request.user
         if not user or not user.is_authenticated:
             return Feedback.objects.none()
-            
+
         user_id = getattr(user, 'id', None)
         if not user_id:
             return Feedback.objects.none()
-        
-        return Feedback.objects.filter(author_id=user_id).annotate(
+
+        return Feedback.objects.filter(author_id=user_id, is_deleted=False).annotate(
             likes_count=Count('likes', distinct=True),
             comments_count=Count('comments', distinct=True),
             is_liked_by_user=Exists(
@@ -201,12 +244,22 @@ class FeedbackModerationListView(generics.ListAPIView):
 
     def get_queryset(self):
         queryset = Feedback.objects.all()
-        
-        # Filter by moderation status
-        moderation_status = self.request.query_params.get('moderation_status')
+
+        moderation_status = (
+            self.request.query_params.get('moderation_status')
+            or self.request.query_params.get('status')
+        )
         if moderation_status:
-            queryset = queryset.filter(moderation_status=moderation_status)
-        
+            queryset = queryset.filter(status=moderation_status)
+
+        is_deleted = self.request.query_params.get('is_deleted')
+        if is_deleted is not None:
+            normalized_is_deleted = is_deleted.strip().lower()
+            if normalized_is_deleted in {'true', '1', 'yes'}:
+                queryset = queryset.filter(is_deleted=True)
+            elif normalized_is_deleted in {'false', '0', 'no'}:
+                queryset = queryset.filter(is_deleted=False)
+
         return queryset.annotate(
             likes_count=Count('likes', distinct=True),
             comments_count=Count('comments', distinct=True),
@@ -223,15 +276,77 @@ class FeedbackModerationUpdateView(generics.UpdateAPIView):
     queryset = Feedback.objects.all()
 
     def perform_update(self, serializer):
-        from django.utils import timezone # Nên import từ đây thay vì datetime thường
-        
+        from django.utils import timezone
+
+        feedback = self.get_object()
+        before_snapshot = build_instance_snapshot(feedback)
         user = self.request.user
         user_id = getattr(user, 'id', None) if user and user.is_authenticated else None
-        
-        serializer.save(
-            moderated_by=user_id,
-            moderated_at=timezone.now()
+        previous_status = feedback.status
+
+        updated_feedback = serializer.save(
+            moderation_by=user_id,
+            moderated_at=timezone.now(),
         )
+        next_status = updated_feedback.status
+        action_code = "feedback.moderate"
+        if previous_status == "approved" and next_status == "hidden":
+            action_code = "feedback.hide"
+        elif previous_status == "hidden" and next_status == "approved":
+            action_code = "feedback.unhide"
+
+        after_snapshot = build_instance_snapshot(updated_feedback)
+        log_audit_event(
+            request=self.request,
+            action_code=action_code,
+            target_entity="Feedback",
+            target_id=updated_feedback.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+
+class FeedbackSoftDeleteView(APIView):
+    """
+    POST: Soft-delete feedback for moderation purposes (admin only)
+    """
+    permission_classes = [IsAdmin]
+
+    def post(self, request, id):
+        try:
+            feedback = Feedback.objects.get(id=id)
+        except Feedback.DoesNotExist:
+            raise NotFound({'detail': 'Feedback not found'})
+
+        serializer = FeedbackSoftDeleteSerializer(
+            feedback,
+            data=request.data,
+            partial=True,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+
+        before_snapshot = build_instance_snapshot(feedback)
+        user = request.user
+        user_id = getattr(user, 'id', None) if user and user.is_authenticated else None
+        deletion_reason = serializer.validated_data.get("deletion_reason")
+
+        feedback.soft_delete(user_id)
+        feedback.refresh_from_db()
+        after_snapshot = build_instance_snapshot(feedback)
+        changes_json = build_changes(before_snapshot, after_snapshot)
+        if deletion_reason:
+            changes_json["deletion_reason"] = deletion_reason
+
+        log_audit_event(
+            request=request,
+            action_code="feedback.soft_delete",
+            target_entity="Feedback",
+            target_id=feedback.id,
+            changes_json=changes_json,
+        )
+
+        response_serializer = FeedbackSerializer(feedback, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
 
 
 # ============================================================================
@@ -272,9 +387,16 @@ class FeedbackCommentListCreateView(generics.ListCreateAPIView):
         if not author_id:
             raise ValidationError({'detail': 'User ID not found'})
         
-        serializer.save(
+        comment = serializer.save(
             feedback=feedback,
             author_id=author_id
+        )
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.comment.create",
+            target_entity="FeedbackComment",
+            target_id=comment.id,
+            changes_json={"after": build_instance_snapshot(comment)},
         )
 
 
@@ -294,6 +416,31 @@ class FeedbackCommentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self):
         return FeedbackComment.objects.all()
+
+    def perform_update(self, serializer):
+        comment = self.get_object()
+        before_snapshot = build_instance_snapshot(comment)
+        updated_comment = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_comment)
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.comment.update",
+            target_entity="FeedbackComment",
+            target_id=updated_comment.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.comment.delete",
+            target_entity="FeedbackComment",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 # ============================================================================
@@ -325,12 +472,27 @@ class FeedbackLikeToggleView(APIView):
         )
         
         if not created:
+            before_snapshot = build_instance_snapshot(like)
             like.delete()
+            log_audit_event(
+                request=request,
+                action_code="feedback.like.remove",
+                target_entity="FeedbackLike",
+                target_id=before_snapshot.get("id"),
+                changes_json={"before": before_snapshot},
+            )
             return Response({
                 'liked': False,
                 'likes_count': FeedbackLike.objects.filter(feedback=feedback).count()
             }, status=status.HTTP_200_OK)
-        
+
+        log_audit_event(
+            request=request,
+            action_code="feedback.like.add",
+            target_entity="FeedbackLike",
+            target_id=like.id,
+            changes_json={"after": build_instance_snapshot(like)},
+        )
         return Response({
             'liked': True,
             'likes_count': FeedbackLike.objects.filter(feedback=feedback).count()
@@ -354,58 +516,89 @@ class FeedbackLikeListView(generics.ListAPIView):
 # ============================================================================
 # Attachment Views
 # ============================================================================
-class AttachmentUploadView(generics.CreateAPIView):
+def can_access_feedback_attachments(user, feedback):
+    if feedback.status == 'approved':
+        return True
+
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+
+    request_user_id = getattr(user, 'id', None)
+    return str(feedback.author_id) == str(request_user_id) or is_admin_user(user)
+
+
+class AttachmentUploadView(generics.ListCreateAPIView):
     """
+    GET: List non-deleted attachments for a feedback when the feedback is visible
     POST: Upload an attachment for a feedback and save to MinIO S3
     """
     serializer_class = AttachmentSerializer
-    permission_classes = [IsAuthenticated]
+    pagination_class = StandardResultsSetPagination
     parser_classes = [MultiPartParser, FormParser]
 
-    def create(self, request, *args, **kwargs):
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated()]
+        return []
+
+    def get_feedback(self):
         feedback_id = self.kwargs.get('feedback_id')
-        
-        # 1. Verify feedback
+
         try:
-            feedback = Feedback.objects.get(id=feedback_id)
+            return Feedback.objects.get(id=feedback_id)
         except Feedback.DoesNotExist:
             raise NotFound({'detail': 'Feedback not found'})
-        
-        # 2. Verify permissions
+
+    def get_queryset(self):
+        feedback = self.get_feedback()
+
+        if not can_access_feedback_attachments(self.request.user, feedback):
+            raise PermissionDenied(
+                {'detail': 'You do not have permission to view attachments for this feedback'}
+            )
+
+        return Attachment.objects.filter(
+            feedback=feedback,
+            is_deleted=False,
+        ).order_by('-created_at')
+
+    def create(self, request, *args, **kwargs):
+        feedback = self.get_feedback()
+
+        # 1. Verify permissions
         user = request.user
         if not user or not user.is_authenticated:
             raise PermissionDenied({'detail': 'Authentication required'})
-            
+
         user_id = getattr(user, 'id', None)
-        user_role = getattr(user, 'role', '').lower()
-        
-        if str(feedback.author_id) != str(user_id) and user_role != 'admin':
+
+        if str(feedback.author_id) != str(user_id) and not is_admin_user(user):
             raise PermissionDenied({'detail': 'You can only add attachments to your own feedback'})
 
-        # 3. Get file from request
+        # 2. Get file from request
         file_obj = request.FILES.get('file')
         if not file_obj:
             raise ValidationError({'detail': 'No file provided'})
 
-        # 4. Extract metadata & generate S3 key
+        # 3. Extract metadata & generate S3 key
         file_name = file_obj.name
         file_size = file_obj.size
         mime_type = file_obj.content_type
         file_hash = calculate_file_hash(file_obj)
-        
-        # Chú ý: truyền 'feedback' làm owner_type để phân biệt với 'campaign' trên S3
+
+        # Store feedback attachments directly under the feedback UUID root
         file_key = generate_file_key('feedback', feedback.id, file_name)
 
-        # 5. Upload to MinIO S3
+        # 4. Upload to MinIO S3
         try:
             upload_file_to_s3(file_obj, file_key, mime_type)
         except Exception as e:
             raise ValidationError({'detail': f'Failed to upload file to storage: {str(e)}'})
 
-        # 6. Save metadata to Database
+        # 5. Save metadata to Database
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save(
+        attachment = serializer.save(
             feedback=feedback,
             file_key=file_key,
             file_name=file_name,
@@ -415,36 +608,72 @@ class AttachmentUploadView(generics.CreateAPIView):
             uploader_id=user_id,
             uploader_name_snapshot=get_user_display_name(user)
         )
+        log_audit_event(
+            request=request,
+            action_code="feedback.attachment.upload",
+            target_entity="Attachment",
+            target_id=attachment.id,
+            changes_json={"after": build_instance_snapshot(attachment)},
+        )
 
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
-class AttachmentDeleteView(generics.DestroyAPIView):
+class AttachmentDeleteView(generics.RetrieveDestroyAPIView):
     """
+    GET: Retrieve a single non-deleted attachment when the parent feedback is visible
     DELETE: Delete an attachment from MinIO S3 and Database
     """
     serializer_class = AttachmentSerializer
-    permission_classes = [IsOwnerOrAdmin]
     lookup_field = 'id'
 
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return []
+        return [IsOwnerOrAdmin()]
+
     def get_queryset(self):
-        return Attachment.objects.all()
+        queryset = Attachment.objects.select_related('feedback')
+
+        if self.request.method == 'GET':
+            return queryset.filter(is_deleted=False)
+
+        return queryset
+
+    def get_object(self):
+        attachment = super().get_object()
+
+        if self.request.method == 'GET' and not can_access_feedback_attachments(
+            self.request.user,
+            attachment.feedback,
+        ):
+            raise PermissionDenied(
+                {'detail': 'You do not have permission to view this attachment'}
+            )
+
+        return attachment
 
     def perform_destroy(self, instance):
-        # 1. Xóa file vật lý trên MinIO S3 trước
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
         try:
             if instance.file_key:
                 delete_file_from_s3(instance.file_key)
         except Exception as e:
-            # Bỏ qua lỗi S3 (ví dụ file đã bị xóa tay trên MinIO) để vẫn xóa được record trong DB
             import logging
             logger = logging.getLogger(__name__)
             logger.warning(f"Failed to delete S3 object {instance.file_key}, but proceeding to delete DB record. Error: {e}")
-            pass 
-        
-        # 2. Xóa record trong Database
+            pass
+
         instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="feedback.attachment.delete",
+            target_entity="Attachment",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
 
 
 # ============================================================================
@@ -461,3 +690,48 @@ class HealthCheckView(APIView):
             'status': 'healthy',
             'service': 'feedback-service'
         }, status=status.HTTP_200_OK)
+
+
+class AuditLogListView(generics.ListAPIView):
+    """Allow admins to query and filter feedback audit logs."""
+
+    serializer_class = AuditLogReadSerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        queryset = AuditLog.objects.all().order_by('-created_at')
+        params = self.request.query_params
+
+        actor_id = params.get('actor_id')
+        if actor_id:
+            queryset = queryset.filter(actor_id=actor_id)
+
+        action_code = params.get('action_code')
+        if action_code:
+            queryset = queryset.filter(action_code=action_code)
+
+        service_name = params.get('service_name')
+        if service_name:
+            queryset = queryset.filter(service_name=service_name)
+
+        target_entity = params.get('target_entity')
+        if target_entity:
+            queryset = queryset.filter(target_entity=target_entity)
+
+        target_id = params.get('target_id')
+        if target_id:
+            queryset = queryset.filter(target_id=target_id)
+
+        created_from = params.get('created_from')
+        if created_from:
+            parsed_created_from = parse_datetime(created_from)
+            if parsed_created_from is not None:
+                queryset = queryset.filter(created_at__gte=parsed_created_from)
+
+        created_to = params.get('created_to')
+        if created_to:
+            parsed_created_to = parse_datetime(created_to)
+            if parsed_created_to is not None:
+                queryset = queryset.filter(created_at__lte=parsed_created_to)
+
+        return queryset

@@ -5,6 +5,7 @@ from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 
+from ..audit import build_instance_snapshot, log_audit_event
 from ..models import Activity
 from ..permissions import IsLocalGovernment
 from ..serializers import ActivityListSerializer, ActivitySerializer
@@ -125,6 +126,18 @@ class ActivityCreateView(generics.CreateAPIView):
         context = super().get_serializer_context()
         context["campaign_id"] = self.kwargs.get("pk")
         return context
+
+    def perform_create(self, serializer):
+        activity = serializer.save()
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.activity.create",
+            target_entity="Activity",
+            target_id=activity.id,
+            changes_json={
+                "after": build_instance_snapshot(activity),
+            },
+        )
 
 
 # class CampaignActivityRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):

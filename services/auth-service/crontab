@@ -1,0 +1,7 @@
+# shellcheck shell=sh
+# Refresh auth analytics snapshot every 15 minutes
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+*/15 * * * * . /app/.cron_env && cd /app && OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}" opentelemetry-instrument python manage.py refresh_auth_analytics_snapshot >> /proc/1/fd/1 2>&1
+

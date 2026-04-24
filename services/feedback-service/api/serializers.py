@@ -1,36 +1,56 @@
 from rest_framework import serializers
-from .models import Feedback, Attachment, FeedbackLike, FeedbackComment
+from .models import AuditLog, Feedback, Attachment, FeedbackLike, FeedbackComment
 from .utils import generate_file_url
 
 class AttachmentSerializer(serializers.ModelSerializer):
     """
     Read-only serializer for Attachment model.
     Returns attachment metadata with generated file URL.
-    """    
+    """
+
     file_url = serializers.SerializerMethodField()
+    file = serializers.SerializerMethodField()
+    owner_type = serializers.SerializerMethodField()
+    owner_id = serializers.UUIDField(source="feedback_id", read_only=True)
+    uploaded_by = serializers.UUIDField(source="uploader_id", read_only=True)
+    uploaded_by_name = serializers.CharField(
+        source="uploader_name_snapshot",
+        read_only=True,
+    )
+
     class Meta:
         model = Attachment
         fields = [
             "id",
+            "owner_type",
+            "owner_id",
             "file_key",
             "file_name",
             "file_url",
+            "file",
             "file_size",
             "mime_type",
             "file_hash",
             "uploader_id",
             "uploader_name_snapshot",
+            "uploaded_by",
+            "uploaded_by_name",
             "created_at",
             "is_deleted",
             "deleted_at",
             "deleted_by_id",
-            "updated_at"
-            
+            "updated_at",
         ]
         read_only_fields = fields
-        
+
     def get_file_url(self, obj):
         return generate_file_url(obj.file_key, obj.is_deleted)
+
+    def get_file(self, obj):
+        return self.get_file_url(obj)
+
+    def get_owner_type(self, obj):
+        return "feedback"
 
 
 class FeedbackCommentSerializer(serializers.ModelSerializer):
@@ -105,6 +125,9 @@ class FeedbackSerializer(serializers.ModelSerializer):
             "status",
             "moderation_reason",
             "moderation_by",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
             "created_at",
             "updated_at",
             "moderated_at",
@@ -123,6 +146,9 @@ class FeedbackSerializer(serializers.ModelSerializer):
             "status",
             "moderation_reason",
             "moderation_by",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
             "created_at",
             "updated_at",
             "moderated_at",
@@ -158,7 +184,13 @@ class FeedbackSerializer(serializers.ModelSerializer):
 
 class FeedbackModerationSerializer(serializers.ModelSerializer):
     """Serializer for moderating feedback (admin/local gov only)."""
-    
+
+    ALLOWED_STATUS_TRANSITIONS = {
+        "pending": {"approved", "rejected"},
+        "approved": {"hidden"},
+        "hidden": {"approved"},
+    }
+
     class Meta:
         model = Feedback
         fields = [
@@ -167,14 +199,107 @@ class FeedbackModerationSerializer(serializers.ModelSerializer):
             "moderation_reason",
             "moderation_by",
             "moderated_at",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
         ]
-        read_only_fields = ["id", "moderation_by", "moderated_at"]
-    
+        read_only_fields = [
+            "id",
+            "moderation_by",
+            "moderated_at",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
+        ]
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        next_status = attrs.get("status")
+
+        if instance is None:
+            return attrs
+
+        if instance.is_deleted:
+            raise serializers.ValidationError(
+                {"detail": "Soft-deleted feedback cannot be moderated."}
+            )
+
+        if not next_status:
+            raise serializers.ValidationError({"status": "This field is required."})
+
+        allowed_statuses = self.ALLOWED_STATUS_TRANSITIONS.get(instance.status, set())
+        if next_status not in allowed_statuses:
+            raise serializers.ValidationError(
+                {
+                    "status": (
+                        f"Transition from '{instance.status}' to '{next_status}' is not allowed."
+                    )
+                }
+            )
+
+        if next_status in {"rejected", "hidden"}:
+            moderation_reason = attrs.get("moderation_reason")
+            existing_reason = instance.moderation_reason
+            if not moderation_reason and not existing_reason:
+                raise serializers.ValidationError(
+                    {
+                        "moderation_reason": (
+                            "A moderation reason is required when rejecting or hiding feedback."
+                        )
+                    }
+                )
+
+        return attrs
+
     def update(self, instance, validated_data):
         from django.utils import timezone
-        
+
         request = self.context.get("request")
         if request and request.user.is_authenticated:
             validated_data["moderation_by"] = getattr(request.user, "id", None)
         validated_data["moderated_at"] = timezone.now()
         return super().update(instance, validated_data)
+
+
+class FeedbackSoftDeleteSerializer(serializers.ModelSerializer):
+    """Serializer for soft-deleting feedback records."""
+
+    deletion_reason = serializers.CharField(write_only=True, required=False, allow_blank=True)
+
+    class Meta:
+        model = Feedback
+        fields = [
+            "id",
+            "deletion_reason",
+            "is_deleted",
+            "deleted_at",
+            "deleted_by_id",
+        ]
+        read_only_fields = ["id", "is_deleted", "deleted_at", "deleted_by_id"]
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        if instance is not None and instance.is_deleted:
+            raise serializers.ValidationError(
+                {"detail": "Feedback has already been soft-deleted."}
+            )
+        return attrs
+
+
+class AuditLogReadSerializer(serializers.ModelSerializer):
+    """Read-only serializer for feedback service audit log records."""
+
+    class Meta:
+        model = AuditLog
+        fields = [
+            "id",
+            "service_name",
+            "actor_id",
+            "action_code",
+            "target_entity",
+            "target_id",
+            "changes_json",
+            "ip_address",
+            "created_at",
+        ]
+        read_only_fields = fields

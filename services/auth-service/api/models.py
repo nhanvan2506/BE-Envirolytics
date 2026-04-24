@@ -20,6 +20,7 @@ from django.core.validators import (
     RegexValidator,
 )
 from django.db import models
+from django.utils import timezone
 from uuid6 import uuid7
 
 
@@ -124,14 +125,14 @@ class User(AbstractBaseUser):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
 
     username = models.CharField(
-        max_length=30,
+        max_length=20,
         unique=True,
         validators=[
-            MinLengthValidator(6),
-            MaxLengthValidator(30),
+            MinLengthValidator(3),
+            MaxLengthValidator(20),
             RegexValidator(
-                r"^[a-z._-]+$",
-                "Username must contain only lowercase letters, dots, hyphens, and underscores.",
+                r"^[a-z][a-z0-9_]{2,19}$",
+                "Username must be 3-20 characters, use lowercase letters, digits, and underscores only, and start with a lowercase letter.",
             ),
         ],
     )
@@ -147,7 +148,7 @@ class User(AbstractBaseUser):
     email = models.EmailField(unique=True)
 
     first_name = models.CharField(
-        max_length=30,
+        max_length=50,
         validators=[
             RegexValidator(
                 regex=r"^[a-zA-ZÀ-ỹ\s]+$", 
@@ -157,7 +158,7 @@ class User(AbstractBaseUser):
     )
 
     last_name = models.CharField(
-        max_length=100,
+        max_length=50,
         validators=[
             RegexValidator(
                 regex=r"^[a-zA-ZÀ-ỹ\s]+$",
@@ -167,17 +168,17 @@ class User(AbstractBaseUser):
     )
 
     phone = models.CharField(
-        max_length=13,  # +84 + space + 9 digits = 13
+        max_length=16,
         validators=[
             RegexValidator(
-                r"^(0\d{9}|\+84 ?\d{9})$",
-                "Phone must be 0XXXXXXXXX (10 digits) or +84 XXXXXXXXX (9 digits, can have a space after +84).",
+                r"^(0\d{9,14}|\+84\d{8,13})$",
+                "Phone must use digits only, start with 0 or +84, and contain 10-15 digits.",
             )
         ],
     )
 
     # User Profile Fields
-    region_id = models.IntegerField(validators=[MinValueValidator(1)])
+    region_id = models.IntegerField(validators=[MinValueValidator(0)])
     avatar_key = models.CharField(max_length=1024, blank=True, null=True, help_text="Avatar Minio S3 key for the user")
 
     # Role and Status Fields
@@ -198,6 +199,7 @@ class User(AbstractBaseUser):
     last_login = models.DateTimeField(null=True)
     failed_login_count = models.IntegerField(default=0)
     locked_until = models.DateTimeField(null=True)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     # Timestamp Fields
     created_at = models.DateTimeField(auto_now_add=True)
@@ -280,3 +282,243 @@ class User(AbstractBaseUser):
         for key, value in kwargs.items():
             setattr(self, key, value)
         self.save()
+
+
+class Agency(models.Model):
+    """Organization responsible for environmental response or data provision."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "Active", "Active"
+        INACTIVE = "Inactive", "Inactive"
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    name = models.CharField(max_length=255, unique=True)
+    email = models.EmailField(unique=True)
+    domain = models.CharField(
+        max_length=255,
+        unique=True,
+        validators=[
+            RegexValidator(
+                r"^(?!-)(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$",
+                "Domain must be a valid hostname, such as agency.gov.vn.",
+            )
+        ],
+    )
+    location = models.CharField(max_length=255)
+    logo_key = models.CharField(
+        max_length=1024,
+        blank=True,
+        null=True,
+        help_text="Logo Minio S3 key for agency",
+    )
+    contact_information = models.JSONField(default=dict, blank=True)
+    report_recipient_email = models.EmailField(blank=True, default="")
+    accepts_situational_reports = models.BooleanField(default=True)
+    is_verified = models.BooleanField(default=False, db_index=True)
+    status = models.CharField(
+        max_length=50,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        indexes = [
+            models.Index(fields=["status", "is_verified", "name"]),
+            models.Index(fields=["domain"]),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        if self.email:
+            self.email = self.email.strip().lower()
+        if self.domain:
+            self.domain = self.domain.strip().lower()
+        if self.report_recipient_email:
+            self.report_recipient_email = self.report_recipient_email.strip().lower()
+        super().save(*args, **kwargs)
+
+
+class AgencyReport(models.Model):
+    """Situational report generated from raw data payloads."""
+
+    class ReportFormat(models.TextChoices):
+        PDF = "PDF", "PDF"
+        EXCEL = "Excel", "Excel"
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    agency = models.ForeignKey(
+        Agency,
+        on_delete=models.CASCADE,
+        related_name="reports",
+        null=True,
+        blank=True,
+    )
+    agencies = models.ManyToManyField(
+        Agency,
+        blank=True,
+        related_name="linked_reports",
+    )
+    reporter = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="agency_reports",
+    )
+    title = models.CharField(max_length=255)
+    summary = models.TextField()
+    location = models.CharField(max_length=255)
+    contact_email = models.EmailField(blank=True, default="")
+    contact_information = models.JSONField(default=dict, blank=True)
+    format = models.CharField(
+        max_length=20,
+        choices=ReportFormat.choices,
+        default=ReportFormat.PDF,
+    )
+    scenario = models.TextField(blank=True, default="")
+    action_plan = models.TextField(blank=True, default="")
+    forecast_data = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["agency", "-created_at"]),
+            models.Index(fields=["reporter", "-created_at"]),
+        ]
+
+    def __str__(self):
+        if self.agency is not None:
+            return f"{self.agency.name}:{self.title}"
+        return self.title
+
+    def save(self, *args, **kwargs):
+        if self.contact_email:
+            self.contact_email = self.contact_email.strip().lower()
+        super().save(*args, **kwargs)
+
+
+class UserSession(models.Model):
+    """Track device-scoped authentication state for the current user session."""
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="sessions",
+    )
+    session_key = models.UUIDField(default=uuid7, unique=True, db_index=True)
+    refresh_jti = models.CharField(max_length=255, unique=True, db_index=True)
+    user_agent = models.TextField(blank=True, default="")
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    is_revoked = models.BooleanField(default=False, db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "-created_at"]),
+            models.Index(fields=["user", "is_revoked"]),
+        ]
+
+    def __str__(self):
+        state = "revoked" if self.is_revoked else "active"
+        return f"{self.user.id}:{self.session_key}:{state}"
+
+
+class VerifyToken(models.Model):
+    """One-time verification token for email activation and password reset flows."""
+
+    class TokenType(models.TextChoices):
+        EMAIL_VERIFY = "EMAIL_VERIFY", "Email verification"
+        PASSWORD_RESET = "PASSWORD_RESET", "Password reset"
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="verify_tokens",
+    )
+    token_hash = models.CharField(max_length=64, db_index=True)
+    type = models.CharField(max_length=32, choices=TokenType.choices, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    used = models.BooleanField(default=False, db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "type", "used", "expires_at"]),
+            models.Index(fields=["token_hash", "type"]),
+        ]
+
+    def __str__(self):
+        state = "used" if self.used else "active"
+        return f"{self.user.id}:{self.type}:{state}"
+
+
+class AuditLog(models.Model):
+    """Immutable audit log entry for sensitive authentication events."""
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    service_name = models.CharField(max_length=100, default="auth-service", editable=False)
+    actor_id = models.UUIDField(null=True, blank=True, db_index=True)
+    action_code = models.CharField(max_length=100, db_index=True)
+    target_entity = models.CharField(max_length=100, db_index=True)
+    target_id = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    changes_json = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["service_name", "-created_at"]),
+            models.Index(fields=["actor_id", "-created_at"]),
+            models.Index(fields=["action_code", "-created_at"]),
+            models.Index(fields=["target_entity", "target_id"]),
+        ]
+
+    def __str__(self):
+        return f"{self.service_name}:{self.action_code}:{self.target_entity}:{self.target_id}"
+
+
+class AuthAnalyticsSnapshot(models.Model):
+    """Persist a reusable auth dashboard analytics snapshot for admin summary views."""
+
+    id = models.BigAutoField(primary_key=True)
+    snapshot_key = models.CharField(max_length=100, db_index=True)
+    window_label = models.CharField(max_length=32, default="default", db_index=True)
+    source = models.CharField(max_length=100, default="audit_log_aggregation")
+    payload_json = models.JSONField(default=dict, blank=True)
+    coverage_started_at = models.DateTimeField(null=True, blank=True)
+    coverage_ended_at = models.DateTimeField(null=True, blank=True)
+    generated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["-generated_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["snapshot_key", "window_label"],
+                name="api_authanalyticssnapshot_unique_key_window",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["snapshot_key", "-generated_at"]),
+            models.Index(fields=["window_label", "-generated_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.snapshot_key}:{self.window_label}@{self.generated_at.isoformat()}"

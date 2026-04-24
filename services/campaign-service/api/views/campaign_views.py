@@ -1,13 +1,14 @@
 from django.db.models import Count, Q
+from django.utils.dateparse import parse_datetime
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
 
-from ..models import Campaign
-from ..permissions import IsAuthenticated, IsLocalGovernment, IsOwner
-from ..serializers import CampaignListSerializer, CampaignSerializer
+from ..audit import build_changes, build_instance_snapshot, log_audit_event
+from ..models import AuditLog, Campaign
+from ..permissions import IsAdmin, IsAuthenticated, IsLocalGovernment, IsOwner
+from ..serializers import AuditLogReadSerializer, CampaignListSerializer, CampaignSerializer
 
 
 class CampaignPagination(PageNumberPagination):
@@ -142,6 +143,18 @@ class CampaignCreateView(generics.CreateAPIView):
     serializer_class = CampaignSerializer
     permission_classes = [IsLocalGovernment]
 
+    def perform_create(self, serializer):
+        campaign = serializer.save()
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.create",
+            target_entity="Campaign",
+            target_id=campaign.id,
+            changes_json={
+                "after": build_instance_snapshot(campaign),
+            },
+        )
+
 
 class CampaignRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
     """
@@ -153,6 +166,31 @@ class CampaignRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = CampaignSerializer
     permission_classes = [IsOwner]
 
+    def perform_update(self, serializer):
+        campaign = self.get_object()
+        before_snapshot = build_instance_snapshot(campaign)
+        updated_campaign = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_campaign)
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.update",
+            target_entity="Campaign",
+            target_id=updated_campaign.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+    def perform_destroy(self, instance):
+        before_snapshot = build_instance_snapshot(instance)
+        target_id = instance.id
+        instance.delete()
+        log_audit_event(
+            request=self.request,
+            action_code="campaign.delete",
+            target_entity="Campaign",
+            target_id=target_id,
+            changes_json={"before": before_snapshot},
+        )
+
 
 class CampaignDetailView(generics.RetrieveAPIView):
     """
@@ -163,3 +201,48 @@ class CampaignDetailView(generics.RetrieveAPIView):
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
     permission_classes = [IsAuthenticated]
+
+
+class AuditLogListView(generics.ListAPIView):
+    """Allow admins to query and filter campaign audit logs."""
+
+    serializer_class = AuditLogReadSerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        queryset = AuditLog.objects.all().order_by("-created_at")
+        params = self.request.query_params
+
+        actor_id = params.get("actor_id")
+        if actor_id:
+            queryset = queryset.filter(actor_id=actor_id)
+
+        action_code = params.get("action_code")
+        if action_code:
+            queryset = queryset.filter(action_code=action_code)
+
+        service_name = params.get("service_name")
+        if service_name:
+            queryset = queryset.filter(service_name=service_name)
+
+        target_entity = params.get("target_entity")
+        if target_entity:
+            queryset = queryset.filter(target_entity=target_entity)
+
+        target_id = params.get("target_id")
+        if target_id:
+            queryset = queryset.filter(target_id=target_id)
+
+        created_from = params.get("created_from")
+        if created_from:
+            parsed_created_from = parse_datetime(created_from)
+            if parsed_created_from is not None:
+                queryset = queryset.filter(created_at__gte=parsed_created_from)
+
+        created_to = params.get("created_to")
+        if created_to:
+            parsed_created_to = parse_datetime(created_to)
+            if parsed_created_to is not None:
+                queryset = queryset.filter(created_at__lte=parsed_created_to)
+
+        return queryset

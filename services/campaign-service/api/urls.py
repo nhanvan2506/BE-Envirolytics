@@ -1,14 +1,27 @@
 from django.urls import path
 
+from .monitoring import MonitoringSummaryView
 from .views import activity_views, attachment_views, campaign_views, participation_views
 
 urlpatterns = [
+    path(
+        "admin/monitoring-summary/",
+        MonitoringSummaryView.as_view(),
+        name="admin-monitoring-summary",
+    ),
     # ============================================================
     # CAMPAIGN ENDPOINTS
     # ============================================================
     # List campaigns with filtering, search, and lazy loading
     # GET /api/campaign/?search=cleanup&region_id=1&categories=community&ordering=-created_at&page=1&page_size=10
     path("", campaign_views.CampaignListView.as_view(), name="campaign-list"),
+    # Return current user's approved activity participation count
+    # GET /api/campaign/me/participation-summary/
+    path(
+        "me/participation-summary/",
+        participation_views.MyParticipationSummaryView.as_view(),
+        name="my-participation-summary",
+    ),
     # Create a new campaign (requires IsLocalGovernment permission)
     # POST /api/campaign/create/
     path(
@@ -133,5 +146,10 @@ urlpatterns = [
         attachment_views.AttachmentsByOwnerView.as_view(),
         {"owner_type": "activity"},
         name="activity-attachments",
+    ),
+    path(
+        "audit-logs/",
+        campaign_views.AuditLogListView.as_view(),
+        name="audit-log-list",
     ),
 ]

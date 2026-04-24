@@ -32,13 +32,15 @@ SECRET_KEY = env("SECRET_KEY", default="")
 DEBUG = env.bool("DEBUG", default=False)
 
 ALLOWED_HOSTS = env.list(
-    "ALLOWED_HOSTS", default=["weather-service", "localhost", "127.0.0.1"]
+    "ALLOWED_HOSTS",
+    default=["weather-service", "localhost", "127.0.0.1"],
 )
 
 
 # Application definition
 
 INSTALLED_APPS = [
+    "django_prometheus",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -54,6 +56,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "django_prometheus.middleware.PrometheusBeforeMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -62,6 +65,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "django_prometheus.middleware.PrometheusAfterMiddleware",
 ]
 
 
@@ -227,9 +231,18 @@ MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9
 MINIO_ENDPOINT_EXTERNAL = env(
     "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
 )
-MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
-MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
-MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="feedback")
+MINIO_ROOT_USER = env(
+    "MINIO_ROOT_USER",
+    default=env("AWS_ACCESS_KEY_ID", default="minioadmin"),
+)
+MINIO_ROOT_PASSWORD = env(
+    "MINIO_ROOT_PASSWORD",
+    default=env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword"),
+)
+MINIO_BUCKET_WEATHER = env(
+    "MINIO_BUCKET_WEATHER",
+    default=env("MINIO_BUCKET_NAME", default="weather"),
+)
 
 # API key for NiFi / machine-to-machine ingestion
 WEATHER_INGEST_API_KEY = env("WEATHER_INGEST_API_KEY", default="")

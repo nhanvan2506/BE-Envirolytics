@@ -1,7 +1,9 @@
 from django.urls import path
 
+from .monitoring import MonitoringSummaryView
 from .views import (
     AirViewSet,
+    AuditLogListView,
     DataProviderViewSet,
     HealthCheckView,
     IngestAPIView,
@@ -16,6 +18,11 @@ from .views import (
 urlpatterns = [
     # Health check (available at /api/weather/health/)
     path("health/", HealthCheckView.as_view(), name="health-check"),
+    path(
+        "admin/monitoring-summary/",
+        MonitoringSummaryView.as_view(),
+        name="admin-monitoring-summary",
+    ),
 
     # --- Generic ingestion endpoint (accepts any type in payload) ---
     path("ingest/", IngestAPIView.as_view(), name="ingest"),
@@ -107,4 +114,5 @@ urlpatterns = [
         MarkSyncView.as_view(),
         name="provider-mark-sync",
     ),
+    path("audit-logs/", AuditLogListView.as_view(), name="audit-log-list"),
 ]

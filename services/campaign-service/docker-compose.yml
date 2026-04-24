@@ -26,8 +26,8 @@ services:
   # --- CAMPAIGN SERVICE (DJANGO) ---
   campaign-service:
     build:
-      context: .
-      dockerfile: ./Dockerfile
+      context: ../..
+      dockerfile: ./services/campaign-service/Dockerfile
     container_name: campaign-service
     restart: on-failure
     environment:
@@ -43,7 +43,7 @@ services:
       - "8001:8001"
     volumes:
       - ./:/app
-      - ./shared:/app/shared
+      - ../../shared:/app/shared
     depends_on:
       campaign-db:
         condition: service_healthy

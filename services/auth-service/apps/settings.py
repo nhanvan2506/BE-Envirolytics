@@ -35,9 +35,13 @@ DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["*"])
 ALLOWED_HOSTS.extend(["auth-service", "auth-service:8000", "*"])
 
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
+
 # Application definition
 
 INSTALLED_APPS = [
+    "django_prometheus",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -64,7 +68,7 @@ SIMPLE_JWT = {
         minutes=env.int("JWT_ACCESS_TOKEN_LIFETIME", default=15)
     ),
     "REFRESH_TOKEN_LIFETIME": timedelta(
-        days=env.int("JWT_REFRESH_TOKEN_LIFETIME", default=1)
+        minutes=env.int("JWT_REFRESH_TOKEN_LIFETIME", default=1440)
     ),
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
@@ -118,6 +122,7 @@ MINIO_BUCKET_IAM = env("MINIO_BUCKET_IAM", default="iam")
 AUTH_USER_MODEL = "api.User"
 
 MIDDLEWARE = [
+    "django_prometheus.middleware.PrometheusBeforeMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -126,6 +131,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "django_prometheus.middleware.PrometheusAfterMiddleware",
 ]
 
 ROOT_URLCONF = "apps.urls"
@@ -146,6 +152,28 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "apps.wsgi.application"
+
+
+# ============================================================================
+# Email Configuration
+# ============================================================================
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = env("BREVO_SMTP_HOST", default="smtp-relay.brevo.com")
+EMAIL_PORT = env.int("BREVO_SMTP_PORT", default=587)
+EMAIL_HOST_USER = env("BREVO_SMTP_USERNAME", default="")
+EMAIL_HOST_PASSWORD = env("BREVO_SMTP_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("BREVO_SMTP_USE_TLS", default=True)
+EMAIL_USE_SSL = env.bool("BREVO_SMTP_USE_SSL", default=False)
+EMAIL_TIMEOUT = env.int("BREVO_SMTP_TIMEOUT", default=30)
+
+BREVO_FROM_EMAIL = env("BREVO_FROM_EMAIL", default="no-reply@envirolytics.local")
+BREVO_FROM_NAME = env("BREVO_FROM_NAME", default="Envirolytics")
+DEFAULT_FROM_EMAIL = (
+    f"{BREVO_FROM_NAME} <{BREVO_FROM_EMAIL}>"
+    if BREVO_FROM_NAME
+    else BREVO_FROM_EMAIL
+)
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
 
 
 # Database
@@ -207,6 +235,8 @@ STATIC_URL = "static/"
 CORS_ALLOWED_ORIGINS = [
     "http://localhost",
     "http://localhost:5173",
+    "http://127.0.0.1",
+    "http://127.0.0.1:5173",
     "https://envirolytics.app",
     "https://www.envirolytics.app",
 ]
@@ -226,10 +256,27 @@ CORS_ALLOW_HEADERS = [
 ]
 
 CSRF_TRUSTED_ORIGINS = [
+    "http://localhost",
+    "http://localhost:5173",
+    "http://127.0.0.1",
+    "http://127.0.0.1:5173",
     "https://envirolytics.app",
     "https://www.envirolytics.app",
     "https://api.envirolytics.app",
 ]
+SESSION_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_DOMAIN = None if DEBUG else ".envirolytics.app"
+CSRF_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_DOMAIN = None if DEBUG else ".envirolytics.app"
+CSRF_COOKIE_PATH = "/"
+
+# ============================================================================
+# Monitoring Configuration
+# ============================================================================
+PROMETHEUS_URL = env("PROMETHEUS_URL", default="http://prometheus:9090")
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)
