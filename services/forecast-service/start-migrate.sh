@@ -17,7 +17,19 @@ WAIT_SECONDS=2
 echo "🔄 Waiting for database at $DB_HOST:$DB_PORT..."
 
 while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-    if nc -z "$DB_HOST" "$DB_PORT" 2>/dev/null; then
+    if python - "$DB_HOST" "$DB_PORT" <<'PY'
+import socket
+import sys
+
+host = sys.argv[1]
+port = int(sys.argv[2])
+try:
+    with socket.create_connection((host, port), timeout=2):
+        pass
+except OSError:
+    sys.exit(1)
+PY
+    then
         echo "✅ Database is reachable!"
         break
     fi

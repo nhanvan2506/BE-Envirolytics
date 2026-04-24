@@ -11,5 +11,5 @@ if [ "$DEBUG" = "True" ]; then
     exec python manage.py runserver 0.0.0.0:${APP_PORT:-8002}
 else
     echo "⚙️ Production mode: Running Gunicorn..."
-    exec gunicorn apps.wsgi:application --bind 0.0.0.0:${APP_PORT:-8002} --workers 3 --worker-class sync --timeout 60
+    exec gunicorn config.wsgi:application --bind 0.0.0.0:${APP_PORT:-8002} --workers 3 --worker-class sync --timeout 60
 fi

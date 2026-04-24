@@ -48,6 +48,12 @@ urlpatterns = [
     # ========================================================================
     # AUTHENTICATION ENDPOINTS
     # ========================================================================
+    # GET /api/auth/csrf/
+    # Description: Bootstrap CSRF cookie before unsafe cookie-auth requests
+    # Response: 200 OK {"detail": "CSRF cookie set"}
+    # Cookies Set:
+    #   - csrftoken (readable by JavaScript for X-CSRFToken header)
+    path("csrf/", views.csrf, name="csrf"),
     # POST /api/auth/login/
     # Description: User login endpoint that validates credentials and sets JWT tokens
     # Request:  {"username": "johndoe", "password": "securepassword123"}
@@ -86,6 +92,26 @@ urlpatterns = [
     #   - first_name
     # View: logout (function-based view)
     path("logout/", views.logout, name="logout"),
+    path(
+        "users/activate/confirm/",
+        views.ActivationConfirmView.as_view(),
+        name="user-activate-confirm",
+    ),
+    path(
+        "users/activate/resend/",
+        views.ActivationResendView.as_view(),
+        name="user-activate-resend",
+    ),
+    path(
+        "forgot-password/",
+        views.ForgotPasswordView.as_view(),
+        name="forgot-password",
+    ),
+    path(
+        "reset-password/confirm/",
+        views.ResetPasswordConfirmView.as_view(),
+        name="reset-password-confirm",
+    ),
     # ========================================================================
     # USER MANAGEMENT ENDPOINTS
     # ========================================================================
@@ -147,6 +173,32 @@ urlpatterns = [
         "users/<uuid:id>/",
         views.UserRetrieveUpdateDestroyView.as_view(),
         name="user-detail",
+    ),
+    path("agencies/", views.AgencyListCreateView.as_view(), name="agency-list"),
+    path(
+        "agencies/<uuid:id>/verify/",
+        views.AgencyVerifyView.as_view(),
+        name="agency-verify",
+    ),
+    path(
+        "agencies/<uuid:id>/logo/",
+        views.AgencyLogoUploadView.as_view(),
+        name="agency-logo-upload",
+    ),
+    path(
+        "agencies/report/preview/",
+        views.AgencyReportPreviewView.as_view(),
+        name="agency-report-preview",
+    ),
+    path(
+        "agencies/report/",
+        views.AgencyReportCreateView.as_view(),
+        name="agency-report-create",
+    ),
+    path(
+        "agencies/<uuid:id>/",
+        views.AgencyRetrieveView.as_view(),
+        name="agency-detail",
     ),
     # ========================================================================
     # USER PROFILE ENDPOINTS (SELF)

@@ -1,12 +1,37 @@
+import json
+import os
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.db import ProgrammingError
+from django.test import Client, TestCase
 from django.urls import resolve, reverse
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from api.models import AuditLog, AuthAnalyticsSnapshot, User
+from api.models import (
+    Agency,
+    AgencyReport,
+    AuditLog,
+    AuthAnalyticsSnapshot,
+    User,
+    UserSession,
+    VerifyToken,
+)
+from api.token_utils import create_email_verify_token, create_password_reset_token
+from api.views import (
+    AgencyListCreateView,
+    AgencyLogoUploadView,
+    AgencyReportCreateView,
+    AgencyReportPreviewView,
+    AgencyRetrieveView,
+    AgencyVerifyView,
+    UserListCreateView,
+    UserProfileUpdateView,
+    UserRetrieveUpdateDestroyView,
+)
 from api.monitoring import (
     ANALYTICS_SNAPSHOT_KEY,
     ANALYTICS_SNAPSHOT_WINDOW,
@@ -32,13 +57,1222 @@ from api.monitoring import (
 )
 
 
+class AuthCsrfFlowTests(TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.user = User.objects.create_user(
+            username="csrf_user",
+            email="csrf@example.com",
+            password="Strongpass123!",
+            first_name="Csrf",
+            last_name="User",
+            phone="0123456799",
+            region_id=1,
+            role=User.Role.LOCAL_GOV,
+            status=User.Status.ACTIVE,
+        )
+
+    def test_csrf_endpoint_sets_cookie(self):
+        response = self.client.get(
+            reverse("csrf"),
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("csrftoken", response.cookies)
+        self.assertEqual(response.json()["detail"], "CSRF cookie set")
+
+    def test_login_requires_bootstrapped_csrf_cookie_and_header(self):
+        login_payload = json.dumps(
+            {
+                "username": self.user.username,
+                "password": "Strongpass123!",
+            }
+        )
+        login_url = reverse("login")
+
+        rejected_response = self.client.post(
+            login_url,
+            data=login_payload,
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(rejected_response.status_code, 403)
+
+        csrf_response = self.client.get(
+            reverse("csrf"),
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        csrf_token = csrf_response.cookies["csrftoken"].value
+
+        successful_response = self.client.post(
+            login_url,
+            data=login_payload,
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5173",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+
+        self.assertEqual(successful_response.status_code, 200)
+        self.assertIn("access_token", successful_response.cookies)
+        self.assertIn("refresh_token", successful_response.cookies)
+
+
+class AuthSessionHardeningTests(TestCase):
+    def setUp(self):
+        self.user_agent = "pytest-auth-session"
+        self.origin = "http://localhost:5173"
+        self.client = Client(enforce_csrf_checks=True)
+        self.user = User.objects.create_user(
+            username="session_user",
+            email="session@example.com",
+            password="Strongpass123!",
+            first_name="Session",
+            last_name="User",
+            phone="0123456788",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+        self.second_user = User.objects.create_user(
+            username="device_user",
+            email="device@example.com",
+            password="Strongpass123!",
+            first_name="Device",
+            last_name="User",
+            phone="0123456787",
+            region_id=2,
+            role=User.Role.LOCAL_GOV,
+            status=User.Status.ACTIVE,
+        )
+
+    def _bootstrap_csrf(self, client=None):
+        active_client = client or self.client
+        response = active_client.get(
+            reverse("csrf"),
+            HTTP_ORIGIN=self.origin,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.cookies["csrftoken"].value
+
+    def _login(self, username, password="Strongpass123!", client=None):
+        active_client = client or self.client
+        csrf_token = self._bootstrap_csrf(active_client)
+        response = active_client.post(
+            reverse("login"),
+            data=json.dumps(
+                {
+                    "username": username,
+                    "password": password,
+                }
+            ),
+            content_type="application/json",
+            HTTP_ORIGIN=self.origin,
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(response.status_code, 200)
+        return {
+            "csrf_token": csrf_token,
+            "access_token": response.cookies["access_token"].value,
+            "refresh_token": response.cookies["refresh_token"].value,
+        }
+
+    def test_login_sets_only_http_only_auth_cookies(self):
+        login_result = self._login(self.user.username)
+
+        self.assertTrue(login_result["access_token"])
+        self.assertTrue(login_result["refresh_token"])
+        self.assertEqual(
+            self.client.cookies["access_token"]["httponly"],
+            True,
+        )
+        self.assertEqual(
+            self.client.cookies["refresh_token"]["httponly"],
+            True,
+        )
+        self.assertNotIn("user_id", self.client.cookies)
+        self.assertNotIn("first_name", self.client.cookies)
+        self.assertNotIn("avatar_url", self.client.cookies)
+        self.assertNotIn("full_name", self.client.cookies)
+
+    @patch("api.security.UserSession.objects.create")
+    def test_create_user_session_returns_none_when_session_table_is_missing(self, mocked_create):
+        from api.security import create_user_session
+
+        mocked_create.side_effect = ProgrammingError(
+            'relation "api_usersession" does not exist'
+        )
+
+        session = create_user_session(
+            user=self.user,
+            refresh_jti="bootstrap:test",
+            user_agent=self.user_agent,
+            ip_address="127.0.0.1",
+        )
+
+        self.assertIsNone(session)
+
+    @patch("api.views.revoke_prior_device_sessions", return_value=0)
+    @patch("api.views.create_user_session", return_value=None)
+    def test_login_degrades_when_user_session_table_is_missing(
+        self,
+        mocked_create_user_session,
+        mocked_revoke_prior_device_sessions,
+    ):
+        login_result = self._login(self.user.username)
+
+        self.assertTrue(login_result["access_token"])
+        self.assertTrue(login_result["refresh_token"])
+        self.assertFalse(UserSession.objects.filter(user=self.user).exists())
+        mocked_create_user_session.assert_called_once()
+        mocked_revoke_prior_device_sessions.assert_called_once()
+
+    def test_authenticated_request_degrades_when_user_session_table_is_missing(self):
+        from api.security import SessionSchemaUnavailable
+
+        login_result = self._login(self.user.username)
+        replay_client = Client(enforce_csrf_checks=True)
+        replay_client.cookies["access_token"] = login_result["access_token"]
+
+        with patch(
+            "api.authentication.resolve_session_by_sid",
+            side_effect=SessionSchemaUnavailable,
+        ):
+            response = replay_client.get(
+                reverse("user-profile-update"),
+                HTTP_ORIGIN=self.origin,
+                HTTP_USER_AGENT=self.user_agent,
+                REMOTE_ADDR="127.0.0.1",
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_refresh_degrades_when_user_session_table_is_missing(self):
+        from api.security import SessionSchemaUnavailable
+
+        login_result = self._login(self.user.username)
+        refresh_client = Client(enforce_csrf_checks=True)
+        refresh_csrf_token = self._bootstrap_csrf(refresh_client)
+        refresh_client.cookies["refresh_token"] = login_result["refresh_token"]
+
+        with patch(
+            "api.views.resolve_session_by_sid",
+            side_effect=SessionSchemaUnavailable,
+        ):
+            refresh_response = refresh_client.post(
+                reverse("refresh"),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_ORIGIN=self.origin,
+                HTTP_X_CSRFTOKEN=refresh_csrf_token,
+                HTTP_USER_AGENT=self.user_agent,
+                REMOTE_ADDR="127.0.0.1",
+            )
+
+        self.assertEqual(refresh_response.status_code, 200)
+        self.assertIn("access_token", refresh_response.cookies)
+        self.assertIn("refresh_token", refresh_response.cookies)
+
+    def test_logout_degrades_when_user_session_table_is_missing(self):
+        from api.security import SessionSchemaUnavailable
+
+        login_result = self._login(self.user.username)
+        logout_client = Client(enforce_csrf_checks=True)
+        logout_csrf_token = self._bootstrap_csrf(logout_client)
+        logout_client.cookies["refresh_token"] = login_result["refresh_token"]
+
+        with patch(
+            "api.views.resolve_session_by_sid",
+            side_effect=SessionSchemaUnavailable,
+        ):
+            logout_response = logout_client.post(
+                reverse("logout"),
+                data=json.dumps({}),
+                content_type="application/json",
+                HTTP_ORIGIN=self.origin,
+                HTTP_X_CSRFTOKEN=logout_csrf_token,
+                HTTP_USER_AGENT=self.user_agent,
+                REMOTE_ADDR="127.0.0.1",
+            )
+
+        self.assertEqual(logout_response.status_code, 200)
+        self.assertIn("access_token", logout_response.cookies)
+        self.assertIn("refresh_token", logout_response.cookies)
+
+    def test_logout_revokes_session_and_blocks_profile_and_refresh_replay(self):
+        login_result = self._login(self.user.username)
+        session = UserSession.objects.get(user=self.user, is_revoked=False)
+
+        profile_before_logout = self.client.get(
+            reverse("user-profile-update"),
+            HTTP_ORIGIN=self.origin,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(profile_before_logout.status_code, 200)
+
+        logout_response = self.client.post(
+            reverse("logout"),
+            data=json.dumps({}),
+            content_type="application/json",
+            HTTP_ORIGIN=self.origin,
+            HTTP_X_CSRFTOKEN=login_result["csrf_token"],
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(logout_response.status_code, 200)
+        self.assertIn("access_token", logout_response.cookies)
+        self.assertIn("refresh_token", logout_response.cookies)
+
+        session.refresh_from_db()
+        self.assertTrue(session.is_revoked)
+
+        replay_client = Client(enforce_csrf_checks=True)
+        replay_client.cookies["access_token"] = login_result["access_token"]
+        profile_after_logout = replay_client.get(
+            reverse("user-profile-update"),
+            HTTP_ORIGIN=self.origin,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(profile_after_logout.status_code, 401)
+
+        refresh_client = Client(enforce_csrf_checks=True)
+        refresh_csrf_token = self._bootstrap_csrf(refresh_client)
+        refresh_client.cookies["refresh_token"] = login_result["refresh_token"]
+        refresh_after_logout = refresh_client.post(
+            reverse("refresh"),
+            data=json.dumps({}),
+            content_type="application/json",
+            HTTP_ORIGIN=self.origin,
+            HTTP_X_CSRFTOKEN=refresh_csrf_token,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(refresh_after_logout.status_code, 401)
+
+    def test_login_from_same_device_revokes_prior_device_session(self):
+        first_login = self._login(self.user.username)
+        second_client = Client(enforce_csrf_checks=True)
+        self._login(self.second_user.username, client=second_client)
+
+        active_device_sessions = UserSession.objects.select_related("user").filter(
+            user_agent=self.user_agent,
+            ip_address="127.0.0.1",
+            is_revoked=False,
+        )
+        self.assertEqual(active_device_sessions.count(), 1)
+        active_session = active_device_sessions.first()
+        self.assertIsNotNone(active_session)
+        self.assertEqual(active_session.user.id, self.second_user.id)
+
+        replay_client = Client(enforce_csrf_checks=True)
+        replay_client.cookies["access_token"] = first_login["access_token"]
+        profile_after_second_login = replay_client.get(
+            reverse("user-profile-update"),
+            HTTP_ORIGIN=self.origin,
+            HTTP_USER_AGENT=self.user_agent,
+            REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(profile_after_second_login.status_code, 401)
+
+
+class AuthValidationViewTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.client = Client(enforce_csrf_checks=False)
+        self.user = User.objects.create_user(
+            username="valid_user",
+            email="valid@example.com",
+            password="Strongpass123!",
+            first_name="Valid",
+            last_name="User",
+            phone="0123456798",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+        self.admin_user = User.objects.create_user(
+            username="valid_admin",
+            email="valid-admin@example.com",
+            password="Strongpass123!",
+            first_name="Valid",
+            last_name="Admin",
+            phone="0123456797",
+            region_id=2,
+            role=User.Role.ADMIN,
+            status=User.Status.ACTIVE,
+        )
+
+    def _authenticate(self, request, user=None):
+        force_authenticate(request, user=user or self.user)
+        return request
+
+    def test_register_rejects_invalid_user_input_with_clear_field_errors(self):
+        payload = {
+            "username": "1Bad User",
+            "password": "weakpass",
+            "email": "bad..email@example.com",
+            "first_name": "A",
+            "last_name": "Nguyen2",
+            "phone": "+84 901234567",
+            "region_id": 3.5,
+        }
+        request = self.factory.post("/api/auth/users/", payload, format="json")
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Username must be 3-20 characters", str(response.data["username"][0]))
+        self.assertIn("Password must be 8-128 characters", str(response.data["password"][0]))
+        self.assertEqual(
+            str(response.data["email"][0]),
+            "Email must not contain consecutive dots.",
+        )
+        self.assertEqual(
+            str(response.data["first_name"][0]),
+            "First name must be at least 2 characters.",
+        )
+        self.assertEqual(
+            str(response.data["last_name"][0]),
+            "Last name must not contain digits.",
+        )
+        self.assertEqual(str(response.data["phone"][0]), "Phone must not contain spaces.")
+        self.assertEqual(str(response.data["region_id"][0]), "Region must be an integer.")
+
+    def test_register_accepts_valid_vietnamese_profile_input(self):
+        payload = {
+            "username": "new_user1",
+            "password": "Strongpass123!",
+            "email": "new-user@example.com",
+            "first_name": "Ngọc",
+            "last_name": "Anh",
+            "phone": "+849012345678",
+            "region_id": 79,
+        }
+        request = self.factory.post("/api/auth/users/", payload, format="json")
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["username"], payload["username"])
+        created_user = User.objects.get(username=payload["username"])
+        self.assertEqual(created_user.email, payload["email"])
+        self.assertTrue(created_user.check_password(payload["password"]))
+
+    def test_register_uses_agency_phone_when_phone_is_blank(self):
+        agency = Agency.objects.create(
+            name="Registration Agency",
+            email="registration-agency@example.gov.vn",
+            domain="registration-agency.gov.vn",
+            location="Hanoi",
+            is_verified=True,
+            contact_information={"phone": "84 901 222 333"},
+        )
+        payload = {
+            "username": "agency_user_1",
+            "password": "Strongpass123!",
+            "email": "agency-user-1@example.com",
+            "first_name": "Agency",
+            "last_name": "Registrant",
+            "phone": "",
+            "agency": str(agency.id),
+            "region_id": 79,
+        }
+        request = self.factory.post("/api/auth/users/", payload, format="json")
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        created_user = User.objects.get(username=payload["username"])
+        self.assertEqual(created_user.phone, "+84901222333")
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_login_returns_format_errors_and_generic_bad_credentials_message(self, _):
+        invalid_format_response = self.client.post(
+            reverse("login"),
+            data=json.dumps({"username": "Bad User", "password": "bad pass"}),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid_format_response.status_code, 400)
+        self.assertIn("username", invalid_format_response.json())
+        self.assertEqual(
+            invalid_format_response.json()["password"][0],
+            "Password must not contain spaces.",
+        )
+
+        bad_credentials_response = self.client.post(
+            reverse("login"),
+            data=json.dumps({"username": self.user.username, "password": "Wrongpass123!"}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_credentials_response.status_code, 401)
+        self.assertEqual(
+            bad_credentials_response.json()["detail"][0],
+            "Unable to log in with the provided username and password.",
+        )
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_profile_update_validates_only_editable_profile_fields(self, _):
+        payload = {
+            "first_name": "A",
+            "last_name": "Minh",
+            "phone": "8490123456",
+            "region_id": "79",
+        }
+        request = self._authenticate(
+            self.factory.patch("/api/auth/users/profile/", payload, format="json")
+        )
+
+        response = UserProfileUpdateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn("username", response.data)
+        self.assertNotIn("email", response.data)
+        self.assertNotIn("password", response.data)
+        self.assertEqual(str(response.data["first_name"][0]), "First name must be at least 2 characters.")
+        self.assertEqual(str(response.data["phone"][0]), "Phone must start with 0 or +84.")
+        self.assertEqual(str(response.data["region_id"][0]), "Region must be an integer.")
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_admin_edit_returns_profile_validation_errors(self, _):
+        payload = {
+            "first_name": "Bad  Name",
+            "phone": "0901abc567",
+            "region_id": 100,
+        }
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/users/{self.user.id}/",
+                payload,
+                format="json",
+            ),
+            user=self.admin_user,
+        )
+
+        response = UserRetrieveUpdateDestroyView.as_view()(request, id=self.user.id)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            str(response.data["first_name"][0]),
+            "First name must not contain multiple consecutive spaces.",
+        )
+        self.assertEqual(
+            str(response.data["phone"][0]),
+            "Phone must contain digits only, with an optional + at the start.",
+        )
+        self.assertEqual(str(response.data["region_id"][0]), "Region must be between 0 and 99.")
+
+
+class AdminUserManagementViewTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.admin_user = User.objects.create_user(
+            username="admin_manage",
+            email="admin-manage@example.com",
+            password="Strongpass123!",
+            first_name="Admin",
+            last_name="Manage",
+            phone="0123456701",
+            region_id=1,
+            role=User.Role.ADMIN,
+            status=User.Status.ACTIVE,
+        )
+        self.managed_user = User.objects.create_user(
+            username="managed_user",
+            email="managed@example.com",
+            password="Strongpass123!",
+            first_name="Managed",
+            last_name="User",
+            phone="0123456702",
+            region_id=2,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+
+    def _authenticate(self, request):
+        force_authenticate(request, user=self.admin_user)
+        return request
+
+    def test_admin_create_user_returns_read_payload_and_persists_user(self):
+        payload = {
+            "username": "created_user",
+            "password": "Strongpass123!",
+            "email": "created@example.com",
+            "first_name": "Created",
+            "last_name": "User",
+            "phone": "0123456703",
+            "region_id": 4,
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/users/", payload, format="json")
+        )
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIn("id", response.data)
+        self.assertEqual(response.data["username"], payload["username"])
+        self.assertTrue(User.objects.filter(username=payload["username"]).exists())
+
+    def test_admin_create_user_uses_agency_phone_when_phone_is_blank(self):
+        agency = Agency.objects.create(
+            name="Admin Create Agency",
+            email="admin-create-agency@example.gov.vn",
+            domain="admin-create-agency.gov.vn",
+            location="Da Nang",
+            contact_information={"phone": "(024) 1234-5678"},
+        )
+        payload = {
+            "username": "created_from_agency",
+            "password": "Strongpass123!",
+            "email": "created-from-agency@example.com",
+            "first_name": "Created",
+            "last_name": "Agency",
+            "phone": "",
+            "agency": str(agency.id),
+            "region_id": 4,
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/users/", payload, format="json")
+        )
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        created_user = User.objects.get(username=payload["username"])
+        self.assertEqual(created_user.phone, "02412345678")
+
+    def test_admin_create_user_accepts_frontend_role_and_status_aliases(self):
+        payload = {
+            "username": "created_alias",
+            "password": "Strongpass123!",
+            "email": "created-alias@example.com",
+            "first_name": "Created",
+            "last_name": "Alias",
+            "phone": "0123456704",
+            "region_id": 6,
+            "role": "citizen",
+            "status": "active",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/users/", payload, format="json")
+        )
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        created_user = User.objects.get(username=payload["username"])
+        self.assertEqual(created_user.role, User.Role.CIVILIAN)
+        self.assertEqual(created_user.status, User.Status.ACTIVE)
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_admin_patch_role_and_status_accepts_frontend_values_and_persists(self, _):
+        payload = {
+            "role": "local_government",
+            "status": "suspended",
+        }
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/users/{self.managed_user.id}/",
+                payload,
+                format="json",
+            )
+        )
+
+        response = UserRetrieveUpdateDestroyView.as_view()(request, id=self.managed_user.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.managed_user.refresh_from_db()
+        self.assertEqual(self.managed_user.role, User.Role.LOCAL_GOV)
+        self.assertEqual(self.managed_user.status, User.Status.SUSPENDED)
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_admin_patch_uses_agency_phone_when_phone_is_blank(self, _):
+        agency = Agency.objects.create(
+            name="Admin Update Agency",
+            email="admin-update-agency@example.gov.vn",
+            domain="admin-update-agency.gov.vn",
+            location="Hue",
+            contact_information={"phone": "84-987-654-321"},
+        )
+        payload = {
+            "phone": "",
+            "agency": str(agency.id),
+        }
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/users/{self.managed_user.id}/",
+                payload,
+                format="json",
+            )
+        )
+
+        response = UserRetrieveUpdateDestroyView.as_view()(request, id=self.managed_user.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.managed_user.refresh_from_db()
+        self.assertEqual(self.managed_user.phone, "+84987654321")
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_admin_delete_soft_deletes_user_and_hides_from_list(self, _):
+        request = self._authenticate(
+            self.factory.delete(f"/api/auth/users/{self.managed_user.id}/")
+        )
+
+        response = UserRetrieveUpdateDestroyView.as_view()(request, id=self.managed_user.id)
+
+        self.assertEqual(response.status_code, 204)
+        self.assertTrue(User.objects.filter(id=self.managed_user.id).exists())
+        self.managed_user.refresh_from_db()
+        self.assertIsNotNone(self.managed_user.deleted_at)
+        self.assertEqual(self.managed_user.status, User.Status.INACTIVE)
+
+        list_request = self._authenticate(self.factory.get("/api/auth/users/"))
+        list_response = UserListCreateView.as_view()(list_request)
+        returned_user_ids = {str(user["id"]) for user in list_response.data}
+        self.assertNotIn(str(self.managed_user.id), returned_user_ids)
+
+
+class AgencyModelAndViewTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.admin_user = User.objects.create_user(
+            username="agency_admin",
+            email="agency-admin@example.com",
+            password="Strongpass123!",
+            first_name="Agency",
+            last_name="Admin",
+            phone="0123456711",
+            region_id=1,
+            role=User.Role.ADMIN,
+            status=User.Status.ACTIVE,
+        )
+        self.directory_user = User.objects.create_user(
+            username="agency_user",
+            email="agency-user@example.com",
+            password="Strongpass123!",
+            first_name="Agency",
+            last_name="User",
+            phone="0123456712",
+            region_id=2,
+            role=User.Role.LOCAL_GOV,
+            status=User.Status.ACTIVE,
+        )
+
+    def _authenticate(self, request, user=None):
+        force_authenticate(request, user=user or self.admin_user)
+        return request
+
+    def test_agency_save_normalizes_email_domain_and_report_recipient(self):
+        agency = Agency.objects.create(
+            name="Environmental Response Unit",
+            email="CONTACT@ERU.GOV.VN ",
+            domain="ERU.GOV.VN ",
+            location="Da Nang",
+            contact_information={"phone": "0123456789"},
+            report_recipient_email="REPORTS@ERU.GOV.VN ",
+        )
+
+        self.assertEqual(agency.email, "contact@eru.gov.vn")
+        self.assertEqual(agency.domain, "eru.gov.vn")
+        self.assertEqual(agency.report_recipient_email, "reports@eru.gov.vn")
+        self.assertEqual(str(agency), "Environmental Response Unit")
+
+    def test_admin_can_register_agency(self):
+        payload = {
+            "name": "National Weather Agency",
+            "email": "directory@nwa.gov.vn",
+            "domain": "nwa.gov.vn",
+            "location": "Hanoi",
+            "contact_information": {
+                "phone": "0241234567",
+                "contact_person": "Operations Desk",
+            },
+            "report_recipient_email": "reports@nwa.gov.vn",
+            "accepts_situational_reports": True,
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/", payload, format="json")
+        )
+
+        response = AgencyListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIn("id", response.data)
+        self.assertEqual(response.data["name"], payload["name"])
+        self.assertEqual(response.data["status"], Agency.Status.ACTIVE)
+        self.assertFalse(response.data["is_verified"])
+        self.assertTrue(Agency.objects.filter(domain=payload["domain"]).exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.agency.create",
+                target_entity="Agency",
+            ).exists()
+        )
+
+    def test_agency_create_returns_exact_duplicate_name_message(self):
+        Agency.objects.create(
+            name="Duplicate Agency",
+            email="duplicate-agency@example.gov.vn",
+            domain="duplicate-agency.gov.vn",
+            location="Hanoi",
+        )
+        payload = {
+            "name": "Duplicate Agency",
+            "email": "duplicate-agency-2@example.gov.vn",
+            "domain": "duplicate-agency-2.gov.vn",
+            "location": "Da Nang",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/", payload, format="json")
+        )
+
+        response = AgencyListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            str(response.data["name"][0]),
+            "Agency with this name already exists.",
+        )
+
+    def test_directory_user_can_register_agency(self):
+        payload = {
+            "name": "Local Response Team",
+            "email": "local-response@example.gov.vn",
+            "domain": "local-response.gov.vn",
+            "location": "Da Nang",
+            "contact_information": {
+                "phone": "0901234567",
+            },
+            "report_recipient_email": "reports@local-response.gov.vn",
+            "accepts_situational_reports": True,
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/", payload, format="json"),
+            user=self.directory_user,
+        )
+
+        response = AgencyListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["email"], payload["email"])
+        self.assertIsNone(response.data["logo_url"])
+        self.assertTrue(Agency.objects.filter(name=payload["name"]).exists())
+
+    @patch("api.serializers.boto3.client")
+    def test_admin_can_upload_agency_logo(self, mock_boto_client):
+        agency = Agency.objects.create(
+            name="Logo Agency",
+            email="logo@example.gov.vn",
+            domain="logo.gov.vn",
+            location="Hue",
+        )
+        logo = SimpleUploadedFile(
+            "agency-logo.png",
+            b"fake-png-content",
+            content_type="image/png",
+        )
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/agencies/{agency.id}/logo/",
+                {"logo": logo},
+                format="multipart",
+            )
+        )
+
+        response = AgencyLogoUploadView.as_view()(request, id=agency.id)
+
+        self.assertEqual(response.status_code, 200)
+        agency.refresh_from_db()
+        self.assertEqual(agency.logo_key, f"agencies/{agency.id}/agency-logo.png")
+        self.assertEqual(
+            response.data["logo_url"],
+            f"http://localhost:9000/iam/agencies/{agency.id}/agency-logo.png",
+        )
+        mock_boto_client.return_value.upload_fileobj.assert_called_once()
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.agency.logo.update",
+                target_entity="Agency",
+                target_id=agency.id,
+            ).exists()
+        )
+
+    @patch("api.serializers.boto3.client")
+    def test_agency_logo_upload_rejects_invalid_extension(self, mock_boto_client):
+        agency = Agency.objects.create(
+            name="Invalid Logo Agency",
+            email="invalid-logo@example.gov.vn",
+            domain="invalid-logo.gov.vn",
+            location="Hue",
+        )
+        logo = SimpleUploadedFile(
+            "agency-logo.txt",
+            b"plain-text-content",
+            content_type="text/plain",
+        )
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/agencies/{agency.id}/logo/",
+                {"logo": logo},
+                format="multipart",
+            )
+        )
+
+        response = AgencyLogoUploadView.as_view()(request, id=agency.id)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("logo", response.data)
+        self.assertIn("Logo must be", response.data["logo"][0])
+        mock_boto_client.assert_not_called()
+
+    def test_directory_user_can_list_and_retrieve_verified_active_agencies_only(self):
+        active_agency = Agency.objects.create(
+            name="Active Agency",
+            email="active@example.gov.vn",
+            domain="active.gov.vn",
+            location="Hanoi",
+            is_verified=True,
+        )
+        unverified_agency = Agency.objects.create(
+            name="Unverified Agency",
+            email="unverified@example.gov.vn",
+            domain="unverified.gov.vn",
+            location="Hue",
+        )
+        inactive_agency = Agency.objects.create(
+            name="Inactive Agency",
+            email="inactive@example.gov.vn",
+            domain="inactive.gov.vn",
+            location="Hue",
+            is_verified=True,
+            status=Agency.Status.INACTIVE,
+        )
+
+        list_request = self._authenticate(
+            self.factory.get("/api/auth/agencies/?search=active"),
+            user=self.directory_user,
+        )
+        list_response = AgencyListCreateView.as_view()(list_request)
+
+        self.assertEqual(list_response.status_code, 200)
+        returned_ids = {str(agency["id"]) for agency in list_response.data}
+        self.assertIn(str(active_agency.id), returned_ids)
+        self.assertNotIn(str(unverified_agency.id), returned_ids)
+        self.assertNotIn(str(inactive_agency.id), returned_ids)
+
+        retrieve_request = self._authenticate(
+            self.factory.get(f"/api/auth/agencies/{active_agency.id}/"),
+            user=self.directory_user,
+        )
+        retrieve_response = AgencyRetrieveView.as_view()(retrieve_request, id=active_agency.id)
+
+        self.assertEqual(retrieve_response.status_code, 200)
+        self.assertEqual(retrieve_response.data["domain"], active_agency.domain)
+        self.assertTrue(retrieve_response.data["is_verified"])
+
+    def test_admin_can_list_all_agencies_including_unverified_and_inactive(self):
+        verified_active_agency = Agency.objects.create(
+            name="Verified Active Agency",
+            email="verified-active@example.gov.vn",
+            domain="verified-active.gov.vn",
+            location="Hanoi",
+            is_verified=True,
+        )
+        unverified_agency = Agency.objects.create(
+            name="Unverified Admin Agency",
+            email="unverified-admin@example.gov.vn",
+            domain="unverified-admin.gov.vn",
+            location="Hue",
+        )
+        inactive_agency = Agency.objects.create(
+            name="Inactive Admin Agency",
+            email="inactive-admin@example.gov.vn",
+            domain="inactive-admin.gov.vn",
+            location="Da Nang",
+            is_verified=True,
+            status=Agency.Status.INACTIVE,
+        )
+
+        list_request = self._authenticate(
+            self.factory.get("/api/auth/agencies/"),
+            user=self.admin_user,
+        )
+        list_response = AgencyListCreateView.as_view()(list_request)
+
+        self.assertEqual(list_response.status_code, 200)
+        returned_ids = {str(agency["id"]) for agency in list_response.data}
+        self.assertIn(str(verified_active_agency.id), returned_ids)
+        self.assertIn(str(unverified_agency.id), returned_ids)
+        self.assertIn(str(inactive_agency.id), returned_ids)
+
+    def test_admin_can_verify_agency_and_activate_it(self):
+        agency = Agency.objects.create(
+            name="Pending Agency",
+            email="pending@example.gov.vn",
+            domain="pending.gov.vn",
+            location="Da Nang",
+            status=Agency.Status.INACTIVE,
+            is_verified=False,
+        )
+        request = self._authenticate(
+            self.factory.patch(f"/api/auth/agencies/{agency.id}/verify/", {}, format="json"),
+            user=self.admin_user,
+        )
+
+        response = AgencyVerifyView.as_view()(request, id=agency.id)
+
+        self.assertEqual(response.status_code, 200)
+        agency.refresh_from_db()
+        self.assertTrue(agency.is_verified)
+        self.assertEqual(agency.status, Agency.Status.ACTIVE)
+        self.assertTrue(response.data["is_verified"])
+        self.assertEqual(response.data["status"], Agency.Status.ACTIVE)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.agency.verify",
+                target_entity="Agency",
+                target_id=agency.id,
+            ).exists()
+        )
+
+    def test_non_admin_cannot_verify_agency(self):
+        agency = Agency.objects.create(
+            name="Restricted Agency",
+            email="restricted@example.gov.vn",
+            domain="restricted.gov.vn",
+            location="Hue",
+            is_verified=False,
+        )
+        request = self._authenticate(
+            self.factory.patch(f"/api/auth/agencies/{agency.id}/verify/", {}, format="json"),
+            user=self.directory_user,
+        )
+
+        response = AgencyVerifyView.as_view()(request, id=agency.id)
+
+        self.assertEqual(response.status_code, 403)
+        agency.refresh_from_db()
+        self.assertFalse(agency.is_verified)
+        self.assertFalse(
+            AuditLog.objects.filter(
+                action_code="auth.agency.verify",
+                target_entity="Agency",
+                target_id=agency.id,
+            ).exists()
+        )
+
+    def test_public_can_list_verified_active_agencies_only(self):
+        active_agency = Agency.objects.create(
+            name="Public Active Agency",
+            email="public-active@example.gov.vn",
+            domain="public-active.gov.vn",
+            location="Can Tho",
+            is_verified=True,
+        )
+        Agency.objects.create(
+            name="Public Hidden Agency",
+            email="public-hidden@example.gov.vn",
+            domain="public-hidden.gov.vn",
+            location="Can Tho",
+            is_verified=False,
+        )
+
+        request = self.factory.get("/api/auth/agencies/")
+        response = AgencyListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {str(agency["id"]) for agency in response.data}
+        self.assertEqual(returned_ids, {str(active_agency.id)})
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_directory_user_can_submit_agency_report_without_agency_associations(self, _):
+        payload = {
+            "format": "Excel",
+            "scenario": "Flood risk update",
+            "action_plan": "Deploy pumps and issue public notice.",
+            "forecast_data": {
+                "risk_level": "high",
+                "water_level_m": 2.4,
+            },
+            "author": {
+                "name": "Can Tho monitoring desk",
+                "email": "monitoring@cantho.gov.vn",
+            },
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
+            user=self.directory_user,
+        )
+
+        response = AgencyReportCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 201)
+        created_report = AgencyReport.objects.get(id=response.data["id"])
+        self.assertIsNone(created_report.agency)
+        self.assertEqual(created_report.reporter_id, self.directory_user.id)
+        self.assertEqual(created_report.format, AgencyReport.ReportFormat.EXCEL)
+        self.assertEqual(created_report.scenario, payload["scenario"])
+        self.assertEqual(created_report.action_plan, payload["action_plan"])
+        self.assertEqual(created_report.forecast_data, payload["forecast_data"])
+        self.assertFalse(created_report.agencies.exists())
+        self.assertEqual(created_report.contact_email, "")
+        self.assertEqual(created_report.contact_information, {})
+        self.assertEqual(created_report.title, payload["scenario"])
+        self.assertEqual(created_report.summary, payload["action_plan"])
+        self.assertEqual(created_report.location, "")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.agency.report.create",
+                target_entity="AgencyReport",
+            ).exists()
+        )
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_report_create_returns_service_unavailable_when_schema_missing(self, _):
+        primary_agency = Agency.objects.create(
+            name="Migration Gap Agency",
+            email="migration-gap@example.gov.vn",
+            domain="migration-gap.gov.vn",
+            location="Can Tho",
+            is_verified=True,
+            accepts_situational_reports=True,
+        )
+        payload = {
+            "agency": str(primary_agency.id),
+            "format": "PDF",
+            "scenario": "Schema mismatch test",
+            "action_plan": "Prompt operator to apply migrations.",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
+            user=self.directory_user,
+        )
+
+        with patch(
+            "api.views.AgencyReportCreateSerializer.save",
+            side_effect=ProgrammingError(
+                'column "format" of relation "api_agencyreport" does not exist'
+            ),
+        ):
+            response = AgencyReportCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.data["detail"],
+            "Agency report schema is out of date. Run auth-service migrations and retry.",
+        )
+        self.assertEqual(AgencyReport.objects.count(), 0)
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_report_preview_returns_excel_grid_without_persisting_report(self, _):
+        payload = {
+            "format": "Excel",
+            "scenario": "Storm surge response",
+            "action_plan": "Prepare shelters and coordinate logistics.",
+            "forecast_data": {
+                "wind_speed_kmh": 80,
+                "rainfall_mm": 120,
+            },
+            "author": {
+                "name": "Soc Trang forecasting team",
+                "email": "forecasting@soctrang.gov.vn",
+            },
+        }
+
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/report/preview/", payload, format="json"),
+            user=self.directory_user,
+        )
+
+        response = AgencyReportPreviewView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AgencyReport.objects.count(), 0)
+        self.assertEqual(response.data["format"], AgencyReport.ReportFormat.EXCEL)
+        self.assertIsNone(response.data["report"]["primary_agency"])
+        self.assertEqual(response.data["report"]["agencies"], [])
+        self.assertEqual(response.data["report"]["title"], payload["scenario"])
+        self.assertEqual(response.data["report"]["summary"], payload["action_plan"])
+        self.assertEqual(response.data["report"]["location"], "")
+        self.assertEqual(response.data["preview"]["kind"], "workbook")
+        self.assertEqual(response.data["preview"]["sheets"][0]["name"], "Summary")
+        self.assertEqual(response.data["preview"]["sheets"][0]["rows"][5]["value"], "")
+        self.assertEqual(response.data["preview"]["sheets"][1]["rows"], [])
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_report_preview_returns_pdf_text_blocks(self, _):
+        payload = {
+            "format": "PDF",
+            "scenario": "Coastal erosion monitoring",
+            "action_plan": "Inspect barriers and notify coastal teams.",
+            "forecast_data": {
+                "erosion_index": "moderate",
+            },
+        }
+
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/report/preview/", payload, format="json"),
+            user=self.directory_user,
+        )
+
+        response = AgencyReportPreviewView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["format"], AgencyReport.ReportFormat.PDF)
+        self.assertEqual(response.data["preview"]["kind"], "document")
+        self.assertEqual(response.data["preview"]["mime_type"], "application/pdf")
+        self.assertEqual(response.data["preview"]["blocks"][0]["text"], payload["scenario"])
+        self.assertEqual(response.data["report"]["location"], "")
+        self.assertEqual(response.data["preview"]["metadata"]["agency_count"], 0)
+        self.assertEqual(response.data["preview"]["blocks"][5]["items"], [])
+
+    def test_agency_urls_resolve(self):
+        agency = Agency.objects.create(
+            name="Resolver Agency",
+            email="resolver@example.gov.vn",
+            domain="resolver.gov.vn",
+            location="Can Tho",
+        )
+
+        self.assertEqual(
+            resolve(reverse("agency-list")).func.view_class,
+            AgencyListCreateView,
+        )
+        self.assertEqual(
+            resolve(reverse("agency-verify", kwargs={"id": agency.id})).func.view_class,
+            AgencyVerifyView,
+        )
+        self.assertEqual(
+            resolve(reverse("agency-logo-upload", kwargs={"id": agency.id})).func.view_class,
+            AgencyLogoUploadView,
+        )
+        self.assertEqual(
+            resolve(reverse("agency-report-preview")).func.view_class,
+            AgencyReportPreviewView,
+        )
+        self.assertEqual(
+            resolve(reverse("agency-report-create")).func.view_class,
+            AgencyReportCreateView,
+        )
+        self.assertEqual(
+            resolve(reverse("agency-detail", kwargs={"id": agency.id})).func.view_class,
+            AgencyRetrieveView,
+        )
+
+
 class AuthDashboardAnalyticsTests(TestCase):
     def setUp(self):
         now = timezone.now()
         self.admin_user = User.objects.create_user(
-            username="admin.user",
+            username="admin_user",
             email="admin@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Admin",
             last_name="User",
             phone="0123456789",
@@ -47,9 +1281,9 @@ class AuthDashboardAnalyticsTests(TestCase):
             status=User.Status.ACTIVE,
         )
         self.gov_user = User.objects.create_user(
-            username="gov.user",
+            username="gov_user",
             email="gov@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Gov",
             last_name="User",
             phone="0123456790",
@@ -203,9 +1437,9 @@ class AdminSummaryContractTests(TestCase):
         self.now = timezone.now()
 
         self.admin_user = User.objects.create_user(
-            username="admin.summary",
+            username="admin_summary",
             email="admin-summary@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Admin",
             last_name="Summary",
             phone="0123456781",
@@ -214,9 +1448,9 @@ class AdminSummaryContractTests(TestCase):
             status=User.Status.ACTIVE,
         )
         self.gov_user = User.objects.create_user(
-            username="gov.summary",
+            username="gov_summary",
             email="gov-summary@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Gov",
             last_name="Summary",
             phone="0123456782",
@@ -225,20 +1459,20 @@ class AdminSummaryContractTests(TestCase):
             status=User.Status.ACTIVE,
         )
         self.civilian_user = User.objects.create_user(
-            username="civil.summary",
+            username="civil_summary",
             email="civil-summary@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Civil",
             last_name="Summary",
             phone="0123456783",
-            region_id=3,
+            region_id=4,
             role=User.Role.CIVILIAN,
             status=User.Status.SUSPENDED,
         )
         self.inactive_user = User.objects.create_user(
-            username="inactive.summary",
+            username="inactive_summary",
             email="inactive-summary@example.com",
-            password="strongpass123",
+            password="Strongpass123!",
             first_name="Inactive",
             last_name="Summary",
             phone="0123456784",
@@ -1107,3 +2341,340 @@ class AdminSummaryContractTests(TestCase):
         if not isinstance(admin_payload, dict):
             self.fail("Expected admin security payload to be a dict")
         self.assertIn("security_alerts", admin_payload)
+
+
+class AuthTokenFlowTests(TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=False)
+        self.register_payload = {
+            "username": "pending_user",
+            "password": "Strongpass123!",
+            "email": "pending@example.com",
+            "first_name": "Pending",
+            "last_name": "User",
+            "phone": "0123456711",
+            "region_id": 1,
+        }
+
+    @patch("api.views.send_otp_email")
+    def test_register_creates_inactive_user_and_activation_token(self, mocked_send_otp):
+        response = self.client.post(
+            reverse("user-list"),
+            data=json.dumps(self.register_payload),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        created_user = User.objects.get(email=self.register_payload["email"])
+        self.assertEqual(created_user.status, User.Status.INACTIVE)
+        self.assertIsNone(created_user.email_verified_at)
+        activation_token = VerifyToken.objects.get(
+            user=created_user,
+            type=VerifyToken.TokenType.EMAIL_VERIFY,
+        )
+        self.assertFalse(activation_token.used)
+        mocked_send_otp.assert_called_once()
+
+    @patch("api.views.should_enforce_csrf", return_value=False)
+    def test_login_returns_403_for_unverified_user(self, _):
+        user = User.objects.create_user(
+            username="otp_login_user",
+            email="otp-login@example.com",
+            password="Strongpass123!",
+            first_name="Otp",
+            last_name="Login",
+            phone="0123456712",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.INACTIVE,
+        )
+
+        response = self.client.post(
+            reverse("login"),
+            data=json.dumps(
+                {
+                    "username": user.username,
+                    "password": "Strongpass123!",
+                }
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        payload = response.json()
+        self.assertEqual(payload["detail"][0], "Email activation is required before login.")
+        self.assertEqual(payload["code"][0], "email_activation_required")
+        self.assertEqual(payload["email"][0], user.email)
+
+    @patch("api.views.send_otp_email")
+    def test_activate_confirm_marks_user_active_and_consumes_token(self, mocked_send_otp):
+        user = User.objects.create_user(
+            username="activate_user",
+            email="activate@example.com",
+            password="Strongpass123!",
+            first_name="Activate",
+            last_name="User",
+            phone="0123456713",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.INACTIVE,
+        )
+        token, otp_code = create_email_verify_token(user=user)
+
+        response = self.client.post(
+            reverse("user-activate-confirm"),
+            data=json.dumps({"email": user.email, "otp_code": otp_code}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        token.refresh_from_db()
+        self.assertEqual(user.status, User.Status.ACTIVE)
+        self.assertIsNotNone(user.email_verified_at)
+        self.assertTrue(token.used)
+        mocked_send_otp.assert_not_called()
+
+    @patch("api.views.send_otp_email")
+    def test_activation_resend_replaces_prior_active_token(self, mocked_send_otp):
+        user = User.objects.create_user(
+            username="resend_user",
+            email="resend@example.com",
+            password="Strongpass123!",
+            first_name="Resend",
+            last_name="User",
+            phone="0123456714",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.INACTIVE,
+        )
+        original_token, _ = create_email_verify_token(user=user)
+
+        response = self.client.post(
+            reverse("user-activate-resend"),
+            data=json.dumps({"email": user.email}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        original_token.refresh_from_db()
+        self.assertTrue(original_token.used)
+        self.assertEqual(
+            VerifyToken.objects.filter(
+                user=user,
+                type=VerifyToken.TokenType.EMAIL_VERIFY,
+            ).count(),
+            2,
+        )
+        self.assertEqual(
+            VerifyToken.objects.filter(
+                user=user,
+                type=VerifyToken.TokenType.EMAIL_VERIFY,
+                used=False,
+            ).count(),
+            1,
+        )
+        mocked_send_otp.assert_called_once()
+
+    def test_activate_confirm_rejects_expired_token(self):
+        user = User.objects.create_user(
+            username="expired_activate",
+            email="expired-activate@example.com",
+            password="Strongpass123!",
+            first_name="Expired",
+            last_name="Activate",
+            phone="0123456715",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.INACTIVE,
+        )
+        token, otp_code = create_email_verify_token(user=user)
+        VerifyToken.objects.filter(id=token.id).update(expires_at=timezone.now() - timedelta(minutes=1))
+
+        response = self.client.post(
+            reverse("user-activate-confirm"),
+            data=json.dumps({"email": user.email, "otp_code": otp_code}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"], "Invalid or expired activation code.")
+
+    @patch("api.views.send_password_reset_email")
+    def test_forgot_password_creates_reset_token_and_sends_email(self, mocked_send_reset):
+        user = User.objects.create_user(
+            username="forgot_user",
+            email="forgot@example.com",
+            password="Strongpass123!",
+            first_name="Forgot",
+            last_name="User",
+            phone="0123456716",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+
+        response = self.client.post(
+            reverse("forgot-password"),
+            data=json.dumps({"email": user.email}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        reset_token = VerifyToken.objects.get(
+            user=user,
+            type=VerifyToken.TokenType.PASSWORD_RESET,
+        )
+        self.assertFalse(reset_token.used)
+        mocked_send_reset.assert_called_once()
+
+    def test_reset_password_confirm_updates_password_and_consumes_token(self):
+        user = User.objects.create_user(
+            username="reset_user",
+            email="reset@example.com",
+            password="Strongpass123!",
+            first_name="Reset",
+            last_name="User",
+            phone="0123456717",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+        token, raw_token = create_password_reset_token(user=user)
+
+        response = self.client.post(
+            reverse("reset-password-confirm"),
+            data=json.dumps(
+                {
+                    "email": user.email,
+                    "token": raw_token,
+                    "password": "Newstrong123!",
+                    "confirm_password": "Newstrong123!",
+                }
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        token.refresh_from_db()
+        self.assertTrue(user.check_password("Newstrong123!"))
+        self.assertTrue(token.used)
+
+    def test_reset_password_confirm_rejects_used_token(self):
+        user = User.objects.create_user(
+            username="used_reset_user",
+            email="used-reset@example.com",
+            password="Strongpass123!",
+            first_name="Used",
+            last_name="Reset",
+            phone="0123456718",
+            region_id=1,
+            role=User.Role.CIVILIAN,
+            status=User.Status.ACTIVE,
+        )
+        _, raw_token = create_password_reset_token(user=user)
+
+        first_response = self.client.post(
+            reverse("reset-password-confirm"),
+            data=json.dumps(
+                {
+                    "email": user.email,
+                    "token": raw_token,
+                    "password": "Newstrong123!",
+                    "confirm_password": "Newstrong123!",
+                }
+            ),
+            content_type="application/json",
+        )
+        second_response = self.client.post(
+            reverse("reset-password-confirm"),
+            data=json.dumps(
+                {
+                    "email": user.email,
+                    "token": raw_token,
+                    "password": "Another123!",
+                    "confirm_password": "Another123!",
+                }
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 400)
+        self.assertEqual(
+            second_response.json()["detail"],
+            "Invalid or expired password reset token.",
+        )
+
+
+class DeploySeedAccountsCommandTests(TestCase):
+    def _build_seed_env(self, **overrides):
+        env = {
+            "AUTH_SEED_ADMIN_USERNAME": "deploy_admin",
+            "AUTH_SEED_ADMIN_PASSWORD": "Strongadmin123!",
+            "AUTH_SEED_ADMIN_EMAIL": "deploy.admin@example.com",
+            "AUTH_SEED_ADMIN_FIRST_NAME": "Deploy",
+            "AUTH_SEED_ADMIN_LAST_NAME": "Admin",
+            "AUTH_SEED_ADMIN_PHONE": "0123456719",
+            "AUTH_SEED_ADMIN_REGION_ID": "79",
+            "AUTH_SEED_LOCAL_GOV_USERNAME": "deploy_localgov",
+            "AUTH_SEED_LOCAL_GOV_PASSWORD": "Stronggov123!",
+            "AUTH_SEED_LOCAL_GOV_EMAIL": "deploy.localgov@example.com",
+            "AUTH_SEED_LOCAL_GOV_FIRST_NAME": "Deploy",
+            "AUTH_SEED_LOCAL_GOV_LAST_NAME": "Government",
+            "AUTH_SEED_LOCAL_GOV_PHONE": "0123456720",
+            "AUTH_SEED_LOCAL_GOV_REGION_ID": "1",
+        }
+        env.update(overrides)
+        return env
+
+    def test_seed_deploy_accounts_creates_active_verified_accounts(self):
+        with patch.dict(os.environ, self._build_seed_env(), clear=False):
+            call_command("seed_deploy_accounts")
+
+        admin_user = User.objects.get(username="deploy_admin")
+        local_gov_user = User.objects.get(username="deploy_localgov")
+
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(admin_user.role, User.Role.ADMIN)
+        self.assertEqual(admin_user.status, User.Status.ACTIVE)
+        self.assertIsNotNone(admin_user.email_verified_at)
+        self.assertTrue(admin_user.check_password("Strongadmin123!"))
+        self.assertEqual(local_gov_user.role, User.Role.LOCAL_GOV)
+        self.assertEqual(local_gov_user.status, User.Status.ACTIVE)
+        self.assertIsNotNone(local_gov_user.email_verified_at)
+        self.assertTrue(local_gov_user.check_password("Stronggov123!"))
+
+    def test_seed_deploy_accounts_updates_existing_records_without_duplicates(self):
+        with patch.dict(os.environ, self._build_seed_env(), clear=False):
+            call_command("seed_deploy_accounts")
+
+        admin_user = User.objects.get(username="deploy_admin")
+        local_gov_user = User.objects.get(username="deploy_localgov")
+
+        updated_env = self._build_seed_env(
+            AUTH_SEED_ADMIN_PASSWORD="Updatedadmin123!",
+            AUTH_SEED_ADMIN_EMAIL="deploy.admin.updated@example.com",
+            AUTH_SEED_ADMIN_PHONE="0123456721",
+            AUTH_SEED_ADMIN_REGION_ID="1",
+            AUTH_SEED_LOCAL_GOV_PASSWORD="Updatedgov123!",
+            AUTH_SEED_LOCAL_GOV_EMAIL="deploy.localgov.updated@example.com",
+            AUTH_SEED_LOCAL_GOV_PHONE="0123456722",
+            AUTH_SEED_LOCAL_GOV_REGION_ID="79",
+        )
+        with patch.dict(os.environ, updated_env, clear=False):
+            call_command("seed_deploy_accounts")
+
+        admin_user.refresh_from_db()
+        local_gov_user.refresh_from_db()
+
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(admin_user.email, "deploy.admin.updated@example.com")
+        self.assertEqual(admin_user.phone, "0123456721")
+        self.assertEqual(admin_user.region_id, 1)
+        self.assertTrue(admin_user.check_password("Updatedadmin123!"))
+        self.assertEqual(local_gov_user.email, "deploy.localgov.updated@example.com")
+        self.assertEqual(local_gov_user.phone, "0123456722")
+        self.assertEqual(local_gov_user.region_id, 79)
+        self.assertTrue(local_gov_user.check_password("Updatedgov123!"))

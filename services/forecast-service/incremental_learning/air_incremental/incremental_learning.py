@@ -13,8 +13,8 @@ warnings.filterwarnings("ignore")
 # DATABASE CONFIGURATION
 # Reads from the same env vars your docker-compose sets.
 # ═════════════════════════════════════════════════════════════════════════════
-DB_HOST     = os.environ.get("DB_HOST",     "localhost")
-DB_PORT     = os.environ.get("DB_PORT",     "5433")
+DB_HOST     = os.environ.get("DB_HOST",     "forecast-db")
+DB_PORT     = os.environ.get("DB_PORT",     "5432")
 DB_NAME     = os.environ.get("DB_NAME",     "forecast_db")
 DB_USER     = os.environ.get("DB_USER",     "forecast_user")
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "forecast_password")

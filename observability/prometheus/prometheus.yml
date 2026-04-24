@@ -31,3 +31,9 @@ scrape_configs:
     static_configs:
       - targets:
           - weather-service:8004
+
+  - job_name: solutions-service
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - solutions-service:8006

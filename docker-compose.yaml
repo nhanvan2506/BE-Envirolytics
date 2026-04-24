@@ -52,31 +52,31 @@ services:
             retries: 5
 
     # --- FORECAST DATABASE ---
-    #   forecast-db:
-    #     image: postgres:17-alpine
-    #     container_name: forecast-db
-    #     restart: unless-stopped
-    #     environment:
-    #       POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
-    #       POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
-    #       POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-    #     volumes:
-    #       - forecast_db_data:/var/lib/postgresql/data
-    #     networks:
-    #       - app-network
-    #     ports:
-    #       - "5434:5432"
-    #     healthcheck:
-    #       test:
-    #         [
-    #           "CMD-SHELL",
-    #           "pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}",
-    #         ]
-    #       interval: 5s
-    #       timeout: 5s
-    #       retries: 5
-    #
-    #   # --- FEEDBACK DATABASE ---
+    forecast-db:
+        image: postgres:17-alpine
+        container_name: forecast-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
+            POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
+            POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+        volumes:
+            - forecast_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5434:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${FORECAST_DB_USER:-forecast_user} -d ${FORECAST_DB_NAME:-forecast_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
+
+    # --- FEEDBACK DATABASE ---
     feedback-db:
         image: postgres:17-alpine
         container_name: feedback-db
@@ -121,6 +121,31 @@ services:
                 [
                     'CMD-SHELL',
                     'pg_isready -U ${WEATHER_DB_USER:-postgres} -d ${WEATHER_DB_NAME:-weather}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
+
+    # --- SOLUTIONS DATABASE ---
+    solutions-db:
+        image: postgres:17-alpine
+        container_name: solutions-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
+            POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+        volumes:
+            - solutions_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5437:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
                 ]
             interval: 5s
             timeout: 5s
@@ -229,32 +254,39 @@ services:
         command: /app/start-migrate.sh
 
     # --- FORECAST MIGRATION SERVICE ---
-    #   # forecast-migrate:
-    #   #   build:
-    #   #     context: ./services/forecast-service
-    #   #     dockerfile: ./Dockerfile
-    #   #   container_name: forecast-migrate
-    #   #   restart: "no"
-    #   #   environment:
-    #   #     DEBUG: ${DEBUG:-True}
-    #   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-    #   #     DB_ENGINE: django.db.backends.postgresql
-    #   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-    #   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
-    #   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-    #   #     DB_HOST: forecast-db
-    #   #     DB_PORT: 5432
-    #   #   volumes:
-    #   #     - ./services/forecast-service:/app
-    #   #     - ./shared:/app/shared
-    #   #   depends_on:
-    #   #     forecast-db:
-    #   #       condition: service_healthy
-    #   #   networks:
-    #   #     - app-network
-    #   #   command: /app/start-migrate.sh
-    #
-    #   # --- FEEDBACK MIGRATION SERVICE ---
+    forecast-migrate:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
+
+    # --- FEEDBACK MIGRATION SERVICE ---
     feedback-migrate:
         build:
             context: ./services/feedback-service
@@ -317,6 +349,37 @@ services:
             - app-network
         command: /app/start-migrate.sh
 
+    # --- SOLUTIONS MIGRATION SERVICE ---
+    solutions-migrate:
+        build:
+            context: ./services/solutions-service
+            dockerfile: ./Dockerfile
+        container_name: solutions-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+            DB_HOST: solutions-db
+            DB_PORT: 5432
+            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+            GROQ_API_KEY: ${GROQ_API_KEY:-}
+            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+        volumes:
+            - ./services/solutions-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            solutions-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
+
     # ==========================================
     # APP SERVICES (App Server ONLY - no migrations)
     # ==========================================
@@ -328,6 +391,9 @@ services:
             dockerfile: ./Dockerfile
         container_name: auth-service
         restart: on-failure
+        env_file:
+            - ./.env
+            - ./services/auth-service/.env
         environment:
             APP_PORT: 8000
             DEBUG: ${DEBUG:-True}
@@ -495,35 +561,132 @@ services:
         networks:
             - app-network
 
-    # --- FORECAST SERVICE (DJANGO / FASTAPI) ---
-    #   # forecast-service:
-    #   #   build:
-    #   #     context: ./services/forecast-service
-    #   #     dockerfile: ./Dockerfile
-    #   #   container_name: forecast-service
-    #   #   restart: on-failure
-    #   #   environment:
-    #   #     APP_PORT: 8002
-    #   #     DEBUG: ${DEBUG:-True}
-    #   #     SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-    #   #     DB_ENGINE: django.db.backends.postgresql
-    #   #     DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
-    #   #     DB_USER: ${FORECAST_DB_USER:-forecast_user}
-    #   #     DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
-    #   #     DB_HOST: forecast-db
-    #   #     DB_PORT: 5432
-    #   #   volumes:
-    #   #     - ./services/forecast-service:/app
-    #   #     - ./shared:/app/shared
-    #   #   depends_on:
-    #   #     forecast-db:
-    #   #       condition: service_healthy
-    #   #     forecast-migrate:
-    #   #       condition: service_completed_successfully
-    #   #   networks:
-    #   #     - app-network
-    #
-    #   # --- FEEDBACK SERVICE (DJANGO) ---
+    # --- FORECAST SERVICE (DJANGO) ---
+    forecast-service:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8002
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            ALLOWED_HOSTS: ${FORECAST_ALLOWED_HOSTS:-localhost,127.0.0.1,forecast-service}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            SPECTACULAR_SERVER_URL: ${FORECAST_SPECTACULAR_SERVER_URL:-http://localhost:8002}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+
+    forecast-redis:
+        image: redis:7-alpine
+        container_name: forecast-redis
+        restart: unless-stopped
+        volumes:
+            - forecast_redis_data:/data
+        networks:
+            - app-network
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 10s
+            timeout: 5s
+            retries: 5
+
+    forecast-celery-worker:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-celery-worker
+        restart: on-failure
+        command: python -m celery -A config worker --loglevel=info
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+
+    forecast-celery-beat:
+        build:
+            context: ./services/forecast-service
+            dockerfile: ./Dockerfile
+        container_name: forecast-celery-beat
+        restart: on-failure
+        command: python -m celery -A config beat --loglevel=info
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
+            DB_USER: ${FORECAST_DB_USER:-forecast_user}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_HOST: forecast-db
+            DB_PORT: 5432
+            CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+        volumes:
+            - ./services/forecast-service:/app
+            - ./shared:/app/shared
+            - ./services/forecast-service/models:/app/models
+        depends_on:
+            forecast-db:
+                condition: service_healthy
+            forecast-migrate:
+                condition: service_completed_successfully
+            forecast-redis:
+                condition: service_healthy
+            kafka:
+                condition: service_healthy
+            nifi:
+                condition: service_started
+        networks:
+            - app-network
+
+    # --- FEEDBACK SERVICE (DJANGO) ---
     feedback-service:
         build:
             context: ./services/feedback-service
@@ -601,13 +764,50 @@ services:
         networks:
             - app-network
 
+    # --- SOLUTIONS SERVICE (DJANGO) ---
+    solutions-service:
+        build:
+            context: ./services/solutions-service
+            dockerfile: ./Dockerfile
+        container_name: solutions-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8006
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
+            DB_HOST: solutions-db
+            DB_PORT: 5432
+            SPECTACULAR_SERVER_URL: ${SOLUTIONS_SPECTACULAR_SERVER_URL:-http://localhost}
+            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+            GROQ_API_KEY: ${GROQ_API_KEY:-}
+            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+        volumes:
+            - ./services/solutions-service:/app
+            - ./shared:/app/shared
+        depends_on:
+            solutions-db:
+                condition: service_healthy
+            solutions-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
     # --- APACHE NIFI (Data Ingestion Pipeline) ---
     nifi:
         image: apache/nifi:2.8.0
         container_name: nifi
         restart: unless-stopped
-        profiles:
-            - optional
         environment:
             # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
             - NIFI_WEB_HTTP_PORT=8080
@@ -747,6 +947,7 @@ services:
             - campaign-service
             - feedback-service
             - weather-service
+            - solutions-service
             - grafana
         networks:
             - app-network
@@ -761,8 +962,10 @@ volumes:
     auth_db_data:
     campaign_db_data:
     forecast_db_data:
+    forecast_redis_data:
     feedback_db_data:
     weather_db_data:
+    solutions_db_data:
     kafka_data:
 
     minio_data:

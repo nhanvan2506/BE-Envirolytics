@@ -5,6 +5,12 @@
 
 echo "🚀 Starting auth-service application server..."
 
+echo "🔍 Verifying auth-service migrations are applied..."
+if ! python manage.py migrate --check --noinput; then
+    echo "❌ Unapplied auth-service migrations detected. Run the auth-migrate job or 'python manage.py migrate --noinput' before starting the server."
+    exit 1
+fi
+
 # Auto-detect debug mode and run appropriate server
 if [ "$DEBUG" = "True" ]; then
     echo "📝 Development mode: Running Django development server..."

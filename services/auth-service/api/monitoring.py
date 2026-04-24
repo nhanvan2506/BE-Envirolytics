@@ -185,6 +185,62 @@ PIPELINE_DEFINITIONS = (
             },
         ),
     },
+    {
+        "pipeline_key": "forecast-prediction",
+        "pipeline_name": "Forecast Prediction Pipeline",
+        "pipeline_domain": "forecast",
+        "service_name": "forecast-service",
+        "service_domain": "forecast",
+        "description": "Read-only forecast prediction aggregate derived from forecast-service monitoring summary.",
+        "observed_metric_definitions": (
+            {
+                "key": "latest_model_available",
+                "label": "Latest Model Available",
+                "kind": "count",
+                "path": "usage_counters.latest_model_available",
+            },
+            {
+                "key": "available_models",
+                "label": "Available Models",
+                "kind": "count",
+                "path": "domain_counts.model_inventory.available_models",
+            },
+            {
+                "key": "supported_province_count",
+                "label": "Supported Provinces",
+                "kind": "count",
+                "path": "domain_counts.model_inventory.supported_province_count",
+            },
+        ),
+    },
+    {
+        "pipeline_key": "solutions-recommendation",
+        "pipeline_name": "Solutions Recommendation Pipeline",
+        "pipeline_domain": "solutions",
+        "service_name": "solutions-service",
+        "service_domain": "solutions",
+        "description": "Read-only recommendation aggregate derived from solutions-service monitoring summary.",
+        "observed_metric_definitions": (
+            {
+                "key": "recommendation_requests",
+                "label": "Recommendation Requests",
+                "kind": "count",
+                "path": "usage_counters.recommendation_requests",
+            },
+            {
+                "key": "completed_requests",
+                "label": "Completed Requests",
+                "kind": "count",
+                "path": "usage_counters.completed_requests",
+            },
+            {
+                "key": "stored_recommendation_cards",
+                "label": "Recommendation Cards",
+                "kind": "count",
+                "path": "usage_counters.stored_recommendation_cards",
+            },
+        ),
+    },
 )
 
 
@@ -471,12 +527,18 @@ def _get_database_dependency():
 
 
 
+def _visible_users():
+    return User.objects.filter(deleted_at__isnull=True)
+
+
+
 def _build_auth_domain_counts():
-    total_users = User.objects.count()
-    active_users = User.objects.filter(status=User.Status.ACTIVE).count()
-    admin_users = User.objects.filter(role=User.Role.ADMIN).count()
-    local_government_users = User.objects.filter(role=User.Role.LOCAL_GOV).count()
-    civilian_users = User.objects.filter(role=User.Role.CIVILIAN).count()
+    users = _visible_users()
+    total_users = users.count()
+    active_users = users.filter(status=User.Status.ACTIVE).count()
+    admin_users = users.filter(role=User.Role.ADMIN).count()
+    local_government_users = users.filter(role=User.Role.LOCAL_GOV).count()
+    civilian_users = users.filter(role=User.Role.CIVILIAN).count()
     audit_log_count = AuditLog.objects.count()
 
     return {
@@ -503,16 +565,17 @@ def _build_placeholder_auth_domain_counts():
 
 
 def _build_auth_domain_breakdown():
+    users = _visible_users()
     return {
         "users_by_role": {
-            "admin": User.objects.filter(role=User.Role.ADMIN).count(),
-            "local_government": User.objects.filter(role=User.Role.LOCAL_GOV).count(),
-            "civilian": User.objects.filter(role=User.Role.CIVILIAN).count(),
+            "admin": users.filter(role=User.Role.ADMIN).count(),
+            "local_government": users.filter(role=User.Role.LOCAL_GOV).count(),
+            "civilian": users.filter(role=User.Role.CIVILIAN).count(),
         },
         "users_by_status": {
-            "active": User.objects.filter(status=User.Status.ACTIVE).count(),
-            "inactive": User.objects.filter(status=User.Status.INACTIVE).count(),
-            "suspended": User.objects.filter(status=User.Status.SUSPENDED).count(),
+            "active": users.filter(status=User.Status.ACTIVE).count(),
+            "inactive": users.filter(status=User.Status.INACTIVE).count(),
+            "suspended": users.filter(status=User.Status.SUSPENDED).count(),
         },
     }
 
@@ -576,11 +639,11 @@ def build_user_administration_summary(generated_at=None):
             {
                 "status": "healthy",
                 "totals": {
-                    "total_users": User.objects.count(),
+                    "total_users": _visible_users().count(),
                     "active_users": status_counts["active"],
                     "inactive_users": status_counts["inactive"],
                     "suspended_users": status_counts["suspended"],
-                    "locked_users": User.objects.filter(
+                    "locked_users": _visible_users().filter(
                         locked_until__gt=generated_at
                     ).count(),
                 },
@@ -589,7 +652,7 @@ def build_user_administration_summary(generated_at=None):
                     "window": "7d",
                     "started_at": _format_timestamp(recent_window_start),
                     "ended_at": _format_timestamp(generated_at),
-                    "count": User.objects.filter(
+                    "count": _visible_users().filter(
                         created_at__gte=recent_window_start
                     ).count(),
                 },
@@ -1259,9 +1322,10 @@ def _build_placeholder_auth_analytics():
 
 
 def _get_latest_auth_domain_update():
+    users = _visible_users()
     timestamps = [
-        User.objects.aggregate(value=Max("updated_at"))["value"],
-        User.objects.aggregate(value=Max("last_login"))["value"],
+        users.aggregate(value=Max("updated_at"))["value"],
+        users.aggregate(value=Max("last_login"))["value"],
         AuditLog.objects.aggregate(value=Max("created_at"))["value"],
     ]
     available_timestamps = [value for value in timestamps if value is not None]
@@ -1315,7 +1379,7 @@ def _build_online_user_analytics(generated_at):
     }
     approximate_online_users = 0
 
-    recent_users = User.objects.filter(last_login__gte=window_start).only("id", "role", "last_login")
+    recent_users = _visible_users().filter(last_login__gte=window_start).only("id", "role", "last_login")
     for user in recent_users:
         latest_logout_at = recent_logout_map.get(user.id)
         if latest_logout_at and latest_logout_at >= user.last_login:
@@ -1329,7 +1393,7 @@ def _build_online_user_analytics(generated_at):
         else:
             users_by_role["civilian"] += 1
 
-    latest_login_at = User.objects.filter(last_login__gte=window_start).aggregate(value=Max("last_login"))["value"]
+    latest_login_at = _visible_users().filter(last_login__gte=window_start).aggregate(value=Max("last_login"))["value"]
     latest_logout_at = AuditLog.objects.filter(
         action_code="auth.logout",
         created_at__gte=window_start,
@@ -1367,11 +1431,11 @@ def _build_usage_metrics(generated_at):
         "source": "audit_log_aggregation_and_user_table",
         "windows": windows,
         "totals": {
-            "total_users": User.objects.count(),
-            "active_users": User.objects.filter(status=User.Status.ACTIVE).count(),
-            "admin_users": User.objects.filter(role=User.Role.ADMIN).count(),
-            "local_government_users": User.objects.filter(role=User.Role.LOCAL_GOV).count(),
-            "civilian_users": User.objects.filter(role=User.Role.CIVILIAN).count(),
+            "total_users": _visible_users().count(),
+            "active_users": _visible_users().filter(status=User.Status.ACTIVE).count(),
+            "admin_users": _visible_users().filter(role=User.Role.ADMIN).count(),
+            "local_government_users": _visible_users().filter(role=User.Role.LOCAL_GOV).count(),
+            "civilian_users": _visible_users().filter(role=User.Role.CIVILIAN).count(),
             "audit_logs": AuditLog.objects.count(),
         },
     }
@@ -1501,7 +1565,7 @@ def _build_security_alerts(generated_at):
             }
         )
 
-    locked_accounts_count = User.objects.filter(locked_until__gt=generated_at).count()
+    locked_accounts_count = _visible_users().filter(locked_until__gt=generated_at).count()
     if locked_accounts_count:
         counts_by_severity["high"] += 1
         alerts.append(
@@ -1525,7 +1589,7 @@ def _build_security_alerts(generated_at):
             value
             for value in [
                 recent_failures.aggregate(value=Max("created_at"))["value"],
-                User.objects.filter(locked_until__gt=generated_at).aggregate(value=Max("locked_until"))["value"],
+                _visible_users().filter(locked_until__gt=generated_at).aggregate(value=Max("locked_until"))["value"],
             ]
             if value is not None
         ],
@@ -1833,6 +1897,34 @@ def _get_remote_service_configs():
                 settings,
                 "ADMIN_AUDIT_WEATHER_LOGS_URL",
                 "http://weather-service:8004/api/weather/audit-logs/",
+            ),
+        },
+        {
+            "service_name": "forecast-service",
+            "service_domain": "forecast",
+            "url": getattr(
+                settings,
+                "ADMIN_MONITORING_FORECAST_SUMMARY_URL",
+                "http://forecast-service:8002/api/forecast/admin/monitoring-summary/",
+            ),
+            "audit_logs_url": getattr(
+                settings,
+                "ADMIN_AUDIT_FORECAST_LOGS_URL",
+                None,
+            ),
+        },
+        {
+            "service_name": "solutions-service",
+            "service_domain": "solutions",
+            "url": getattr(
+                settings,
+                "ADMIN_MONITORING_SOLUTIONS_SUMMARY_URL",
+                "http://solutions-service:8006/api/solutions/admin/monitoring-summary/",
+            ),
+            "audit_logs_url": getattr(
+                settings,
+                "ADMIN_AUDIT_SOLUTIONS_LOGS_URL",
+                "http://solutions-service:8006/api/solutions/audit-logs/",
             ),
         },
     )
