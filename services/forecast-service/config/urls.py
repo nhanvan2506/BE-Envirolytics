@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import path
 
-from api.views import predict, predict_air
+from api.views import hazard_alerts, predict, predict_air
 # from deep_learning.api.views import ForecastAPIView
 
 
@@ -27,4 +27,5 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/forecast/weather/", predict, name="predict"),
     path("api/forecast/air/", predict_air, name="predict-air"),
+    path("api/forecast/hazards/", hazard_alerts, name="hazard-alerts"),
 ]
