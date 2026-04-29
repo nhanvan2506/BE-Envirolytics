@@ -89,11 +89,23 @@ def solutions(request):
         )
 
     try:
+        parsed_alert_value = (
+            float(alert_value)
+            if alert_value is not None
+            else None
+        )
+    except ValueError:
+        return Response(
+            {"error": "alert_value must be a number"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
         result = generate_solutions(
             province,
             forecast_time,
             metric,
-            alert_value=float(alert_value) if alert_value is not None else None,
+            alert_value=parsed_alert_value,
             severity=severity,
             description=description,
             alert_type=alert_type,

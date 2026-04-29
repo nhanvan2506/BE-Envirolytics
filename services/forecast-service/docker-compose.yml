@@ -1,35 +1,35 @@
 services:
   # ---------- FORECAST SERVICE ----------
-  # forecast-service:
-  #   build: .
-  #   container_name: forecast-service-dev
-  #   command: >
-  #     sh -c "python manage.py migrate &&
-  #            python manage.py runserver 0.0.0.0:8002"
-  #   ports:
-  #     - "8002:8002"
-  #   environment:
-  #     DEBUG: "True"
-  #     DB_HOST: forecast-db
-  #     DB_PORT: 5432
-  #     DB_NAME: forecast_db
-  #     DB_USER: forecast_user
-  #     DB_PASSWORD: forecast_password
+  forecast-service:
+    build: .
+    container_name: forecast-service-dev
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8002"
+    ports:
+      - "8002:8002"
+    environment:
+      DEBUG: "True"
+      DB_HOST: forecast-db
+      DB_PORT: 5432
+      DB_NAME: forecast_db
+      DB_USER: forecast_user
+      DB_PASSWORD: forecast_password
 
-  #     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-  #     CELERY_BROKER_URL: redis://forecast-redis:6379/0
-  #   depends_on:
-  #     forecast-db:
-  #       condition: service_healthy
-  #     kafka:
-  #       condition: service_started
-  #     nifi:
-  #       condition: service_started
-  #   networks:
-  #     - forecast-net
-  #   restart: unless-stopped
-  #   volumes:
-  #     - ./models:/app/models
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CELERY_BROKER_URL: redis://forecast-redis:6379/0
+    depends_on:
+      forecast-db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      nifi:
+        condition: service_started
+    networks:
+      - forecast-net
+    restart: unless-stopped
+    volumes:
+      - ./models:/app/models
 
   forecast-db:
     image: postgres:17-alpine
@@ -39,7 +39,7 @@ services:
       POSTGRES_USER: forecast_user
       POSTGRES_PASSWORD: forecast_password
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
       - forecast_db_data:/var/lib/postgresql/data
     healthcheck:

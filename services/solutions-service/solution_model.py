@@ -1,11 +1,19 @@
 import os
 import re
+import json
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional
 
 import requests
 from dotenv import load_dotenv
+
+from search import get_verified_sources
+from guidelines import (
+    get_air_quality_guideline,
+    get_temperature_guideline,
+    get_rain_probability_guideline,
+)
 
 load_dotenv()
 
@@ -36,6 +44,15 @@ def normalize_province_name(province_name: str) -> str:
     ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
     return "".join(ch for ch in ascii_text.upper() if ch.isalnum())
 
+def get_guideline(metric: WeatherMetric, value: float) -> str:
+    if metric == "temperature":
+        return get_temperature_guideline(value)
+    elif metric == "air_quality":
+        return get_air_quality_guideline(value)
+    elif metric == "rain_probability":
+        return get_rain_probability_guideline(value)
+    else:
+        raise RuntimeError(f"Unsupported metric: {metric}")
 
 def _bootstrap_django() -> None:
     if os.environ.get("DJANGO_SETTINGS_MODULE"):
@@ -236,34 +253,246 @@ def split_solutions(raw_text: str) -> List[str]:
     return (lines or blocks)[:3]
 
 
+def _normalize_solution_item(item: Dict[str, Any], index: int) -> Dict[str, str]:
+    return {
+        "id": index,
+        "action": str(item.get("action") or "").strip(),
+        "impact": str(
+            item.get("impact")
+            or item.get("why_it_helps")
+            or item.get("why")
+            or item.get("reason")
+            or ""
+        ).strip(),
+        "improvement": str(
+            item.get("improvement")
+            or item.get("expected_improvement")
+            or item.get("expectedOutcome")
+            or ""
+        ).strip(),
+        "confidence": str(
+            item.get("confidence")
+            or item.get("evidence_confidence")
+            or ""
+        ).strip(),
+        "reference": str(
+            item.get("reference")
+            or item.get("reference_source")
+            or item.get("source")
+            or ""
+        ).strip(),
+    }
+
+
+def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
+    cleaned_text = raw_text.strip()
+    cleaned_text = re.sub(
+        r"<think>.*?</think>",
+        "",
+        cleaned_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+    cleaned_text = re.sub(
+        r"^```(?:json)?\s*|\s*```$",
+        "",
+        cleaned_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+
+    try:
+        parsed = json.loads(cleaned_text)
+        if isinstance(parsed, dict):
+            parsed = parsed.get("solutions") or parsed.get("recommendations") or []
+        if isinstance(parsed, list):
+            normalized = [
+                _normalize_solution_item(item, index)
+                for index, item in enumerate(parsed[:3], start=1)
+                if isinstance(item, dict)
+            ]
+            complete_items = [
+                item for item in normalized if item["action"] and item["impact"]
+            ]
+            if complete_items:
+                return complete_items
+    except json.JSONDecodeError:
+        pass
+
+    section_matches = re.split(
+        r"(?im)^\s*(?:solution|recommendation)\s*\d+\s*:?\s*$",
+        cleaned_text,
+    )
+    section_blocks = [block.strip() for block in section_matches if block.strip()]
+
+    parsed_items: List[Dict[str, str]] = []
+    for index, block in enumerate(section_blocks, start=1):
+        lines = [line.strip("-* \t") for line in block.splitlines() if line.strip()]
+        fields: Dict[str, str] = {
+            "id": str(index),
+            "action": "",
+            "impact": "",
+            "improvement": "",
+            "confidence": "",
+            "reference": "",
+        }
+
+        current_field = ""
+        for line in lines:
+            normalized_line = re.sub(r"^\d+[\).\s-]*", "", line).strip()
+            if ":" in normalized_line:
+                key, value = normalized_line.split(":", 1)
+                normalized_key = key.strip().lower().replace(" ", "_")
+                value = value.strip()
+
+                if normalized_key == "action":
+                    current_field = "action"
+                    fields["action"] = value
+                    continue
+                if normalized_key in {"impact", "why_it_helps", "why", "reason"}:
+                    current_field = "impact"
+                    fields["impact"] = value
+                    continue
+                if normalized_key in {"improvement", "expected_improvement"}:
+                    current_field = "improvement"
+                    fields["improvement"] = value
+                    continue
+                if normalized_key in {"confidence", "evidence_confidence"}:
+                    current_field = "confidence"
+                    fields["confidence"] = value
+                    continue
+                if normalized_key in {"reference", "reference_source", "source"}:
+                    current_field = "reference"
+                    fields["reference"] = value
+                    continue
+
+            if current_field and normalized_line:
+                fields[current_field] = (
+                    f"{fields[current_field]} {normalized_line}".strip()
+                )
+
+        if fields["action"] and fields["impact"]:
+            parsed_items.append(fields)
+        if len(parsed_items) == 3:
+            return parsed_items
+
+    blocks = [
+        block.strip()
+        for block in re.split(r"\n\s*\n", cleaned_text)
+        if block.strip()
+    ]
+
+    parsed_items = []
+    for index, block in enumerate(blocks, start=1):
+        lines = [line.strip("-* \t") for line in block.splitlines() if line.strip()]
+        fields: Dict[str, str] = {
+            "id": str(index),
+            "action": "",
+            "impact": "",
+            "improvement": "",
+            "confidence": "",
+            "reference": "",
+        }
+
+        for line in lines:
+            normalized_line = re.sub(r"^\d+[\).\s-]*", "", line).strip()
+            if ":" not in normalized_line:
+                continue
+            key, value = normalized_line.split(":", 1)
+            value = value.strip()
+            normalized_key = key.strip().lower().replace(" ", "_")
+
+            if normalized_key == "action":
+                fields["action"] = value
+            elif normalized_key in {"impact", "why_it_helps", "why", "reason"}:
+                fields["impact"] = value
+            elif normalized_key in {"improvement", "expected_improvement"}:
+                fields["improvement"] = value
+            elif normalized_key in {"confidence", "evidence_confidence"}:
+                fields["confidence"] = value
+            elif normalized_key in {"reference", "reference_source", "source"}:
+                fields["reference"] = value
+
+        if fields["action"] and fields["impact"]:
+            parsed_items.append(fields)
+        if len(parsed_items) == 3:
+            break
+
+    if parsed_items:
+        return parsed_items
+
+    fallback_items = []
+    for index, item in enumerate(split_solutions(cleaned_text), start=1):
+        fallback_items.append(
+            {
+                "id": index,
+                "action": item,
+                "impact": "Generated recommendation summary.",
+                "improvement": "See detailed recommendation text in the raw response.",
+                "confidence": "Not specified",
+                "reference": "Not specified",
+            }
+        )
+    return fallback_items
+
+
 def build_prompt(
     province: str,
     forecast_time: Any,
     metric: WeatherMetric,
-    value: Any,
+    value: float,
+    local_guideline: Dict[str, Any],
+    verified_sources: str,
 ) -> str:
-    unit = METRIC_UNIT[metric]
     time_label = format_prompt_time(forecast_time)
-    label = metric.replace("_", " ").title()
-
-    context_lines = {
-        "temperature": (
-            f"Current {label}: {value}{unit}\n"
-            "This may indicate extreme heat or cold conditions."
-        ),
-        "air_quality": (
-            f"Current {label}: {value} {unit}\n"
-            "Higher AQI values indicate more polluted air and greater health risk."
-        ),
-    }
 
     return f"""
-In {province}, Vietnam at {time_label}
-{context_lines[metric]}
+Location: {province}, Vietnam
+Time: {time_label}
 
-Generate EXACTLY 3 practical solutions for civilians to respond to this condition.
-Do not include reasoning, analysis, explanation, intro text, or <think> tags.
-Return plain text only as a numbered list with exactly 3 short items.
+Metric: {metric}
+Current Value: {value}
+
+Local Guideline Standard:
+{local_guideline}
+
+Verified Online References:
+{verified_sources}
+
+Task:
+Based ONLY on the guideline and verified references above:
+
+Generate EXACTLY 3 practical recommendations.
+
+Return ONLY plain text in this exact format:
+
+SOLUTION 1
+Action: ...
+Impact: ...
+Improvement: ...
+Confidence: ...
+Reference: ...
+
+SOLUTION 2
+Action: ...
+Impact: ...
+Improvement: ...
+Confidence: ...
+Reference: ...
+
+SOLUTION 3
+Action: ...
+Impact: ...
+Improvement: ...
+Confidence: ...
+Reference: ...
+
+Rules:
+- no generic advice
+- no hallucinated sources
+- no intro text
+- no explanation outside output
+- no <think> tags
+- every field must be a non-empty string
+- keep each recommendation in its own SOLUTION section
 """.strip()
 
 
@@ -309,9 +538,18 @@ def generate_solutions(
 
     resolved_time = weather["forecast_time"]
     value = weather["alert_value"]  
+    local_guideline = get_guideline(metric, value)
+    verified_sources = get_verified_sources(metric, value)
 
     print(f"  -> {metric}: {value} {METRIC_UNIT[metric]}")
-    prompt = build_prompt(weather["province"], resolved_time, metric, value)
+    prompt = build_prompt(
+    weather["province"],
+    resolved_time,
+    metric,
+    value,
+    local_guideline,
+    verified_sources,
+)
 
     resp = None
     model_used = GENERATION_MODEL
@@ -341,7 +579,7 @@ def generate_solutions(
             print(f"  -> Falling back to {BACKUP_MODEL}...")
 
     raw = resp["choices"][0]["message"]["content"].strip()
-    solutions = split_solutions(raw)
+    solutions = parse_solutions(raw)
 
     return {
         "metric":        metric,
@@ -355,8 +593,16 @@ def generate_solutions(
         ),
         "severity":      weather["severity"],    
         "description":   weather["description"], 
+        "weather": {
+            "type": weather["type"],
+            "severity": weather["severity"],
+            "alert_value": value,
+            "description": weather["description"],
+        },
         "model":         model_used,
         "is_backup":     model_used == BACKUP_MODEL,  
+        "guideline_used": local_guideline,
+        "verified_sources": verified_sources,
         "raw_solution":  raw,
         "solutions":     solutions,
     }

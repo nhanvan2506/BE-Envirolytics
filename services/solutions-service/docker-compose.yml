@@ -1,35 +1,35 @@
 services:
   # ---------- SOLUTIONS SERVICE ----------
-  # solutions-service:
-  #   build: .
-  #   container_name: solutions-service-dev
-  #   command: >
-  #     sh -c "python manage.py migrate &&
-  #            python manage.py runserver 0.0.0.0:8003"
-  #   ports:
-  #     - "8003:8003"
-  #   environment:
-  #     DEBUG: "True"
-  #     DB_HOST: solutions-db
-  #     DB_PORT: 5432
-  #     DB_NAME: solutions_db
-  #     DB_USER: solutions_user
-  #     DB_PASSWORD: solutions_password
+  solutions-service:
+    build: .
+    container_name: solutions-service-dev
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8003"
+    ports:
+      - "8003:8003"
+    environment:
+      DEBUG: "True"
+      DB_HOST: solutions-db
+      DB_PORT: 5432
+      DB_NAME: solutions_db
+      DB_USER: solutions_user
+      DB_PASSWORD: solutions_password
 
-  #     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-  #     CELERY_BROKER_URL: redis://solutions-redis:6379/0
-  #   depends_on:
-  #     solutions-db:
-  #       condition: service_healthy
-  #     kafka:
-  #       condition: service_started
-  #     nifi:
-  #       condition: service_started
-  #   networks:
-  #     - solutions-net
-  #   restart: unless-stopped
-  #   volumes:
-  #     - ./models:/app/models
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CELERY_BROKER_URL: redis://solutions-redis:6379/0
+    depends_on:
+      solutions-db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      nifi:
+        condition: service_started
+    networks:
+      - solutions-net
+    restart: unless-stopped
+    volumes:
+      - ./models:/app/models
 
   solutions-db:
     image: postgres:17-alpine
@@ -39,7 +39,7 @@ services:
       POSTGRES_USER: solutions_user
       POSTGRES_PASSWORD: solutions_password
     ports:
-      - "5434:5432"
+      - "5435:5432"
     volumes:
       - solutions_db_data:/var/lib/postgresql/data
     healthcheck:

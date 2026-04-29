@@ -83,8 +83,8 @@ DATABASES = {
         'NAME': 'forecast_db',
         'USER': 'forecast_user',
         'PASSWORD': 'forecast_password',
-        'HOST': 'localhost',   # QUAN TRỌNG
-        'PORT': '5433',        # QUAN TRỌNG
+        'HOST': 'forecast-db',   # QUAN TRỌNG
+        'PORT': '5432',        # QUAN TRỌNG
     }
 }
 
@@ -139,13 +139,13 @@ CORS_ALLOWED_ORIGINS = [
 ]
 CORS_ALLOW_CREDENTIALS = True
 
-CELERY_BROKER_URL = 'redis://localhost:6379/0'
-CELERY_ACCEPT_CONTENT = ['json']
-CELERY_TASK_SERIALIZER = 'json'
+# CELERY_BROKER_URL = 'redis://forecast-redis:6379/0'
+# CELERY_ACCEPT_CONTENT = ['json']
+# CELERY_TASK_SERIALIZER = 'json'
 
-CELERY_BEAT_SCHEDULE = {
-    'daily-retraining': {
-        'task': 'api.tasks.run_incremental_training',
-        'schedule': 86400.0,  # every 24h
-    },
-}
+# CELERY_BEAT_SCHEDULE = {
+#     'daily-retraining': {
+#         'task': 'api.tasks.run_incremental_training',
+#         'schedule': 86400.0,  # every 24h
+#     },
+# }
