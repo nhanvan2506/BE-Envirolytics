@@ -8,8 +8,12 @@ from typing import Any
 
 from .kafka_config import (
     build_kafka_producer_config,
+    get_kafka_audit_hmac_required,
+    get_kafka_audit_hmac_secret,
     get_kafka_audit_topic,
     get_kafka_enabled,
+    log_kafka_audit_hmac_compatibility_warning,
+    sign_kafka_audit_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,18 +65,34 @@ def get_audit_log_producer(service_name: str):
 
 def publish_audit_log_event(service_name: str, payload: dict[str, Any]) -> bool:
     """Publish an audit log payload to Kafka without interrupting request flow."""
+    if not get_kafka_enabled():
+        return False
+
+    audit_log_id = str(payload.get("id") or "unknown")
+    log_kafka_audit_hmac_compatibility_warning(logger, f"producer:{service_name}")
+    signing_secret = get_kafka_audit_hmac_secret()
+    if get_kafka_audit_hmac_required() and not signing_secret:
+        logger.error(
+            "Kafka audit HMAC secret is required; refusing to publish unsigned audit log for %s with id=%s.",
+            service_name,
+            audit_log_id,
+        )
+        return False
+
     producer = get_audit_log_producer(service_name)
     if producer is None:
         return False
 
     topic = get_kafka_audit_topic()
-    audit_log_id = str(payload.get("id") or "unknown")
+    outbound_payload = dict(payload)
+    if signing_secret:
+        outbound_payload["audit_signature"] = sign_kafka_audit_payload(outbound_payload, signing_secret)
 
     try:
         producer.produce(
             topic=topic,
             key=service_name,
-            value=json.dumps(payload).encode("utf-8"),
+            value=json.dumps(outbound_payload).encode("utf-8"),
             on_delivery=_build_delivery_callback(service_name, audit_log_id),
         )
         producer.poll(0)

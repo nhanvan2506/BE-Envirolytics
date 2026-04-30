@@ -20,6 +20,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
+def required_env(name: str) -> str:
+    value = os.environ.get(name)
+    if value is None or value.strip() == "":
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
 def get_bool_env(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
     if value is None:
@@ -35,10 +42,7 @@ def get_list_env(name: str, default: list[str]) -> list[str]:
 
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY",
-    "django-insecure-$v!5s4$+glr__(a_sg3w-7*$c$_cxg*@&3gd%aroc8fz#cd@q7",
-)
+SECRET_KEY = required_env("SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = get_bool_env("DEBUG", True)
@@ -103,7 +107,7 @@ DATABASES = {
         'ENGINE': os.environ.get('DB_ENGINE', 'django.db.backends.postgresql'),
         'NAME': os.environ.get('DB_NAME', 'forecast_db'),
         'USER': os.environ.get('DB_USER', 'forecast_user'),
-        'PASSWORD': os.environ.get('DB_PASSWORD', 'forecast_password'),
+        'PASSWORD': required_env('DB_PASSWORD'),
         'HOST': os.environ.get('DB_HOST', 'forecast-db'),
         'PORT': os.environ.get('DB_PORT', '5432'),
     }

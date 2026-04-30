@@ -10,6 +10,36 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
 
+class MasterDataItem(models.Model):
+    TYPE_CHOICES = [
+        ("region", "Administrative Region"),
+        ("campaign_category", "Campaign Category"),
+        ("activity_category", "Activity Category"),
+        ("severity_level", "Severity Level"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    type = models.CharField(max_length=50, choices=TYPE_CHOICES, db_index=True)
+    code = models.CharField(max_length=100)
+    name = models.CharField(max_length=255)
+    is_active = models.BooleanField(default=True, db_index=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["type", "sort_order", "name"]
+        constraints = [
+            models.UniqueConstraint(fields=["type", "code"], name="unique_master_data_type_code"),
+        ]
+        indexes = [
+            models.Index(fields=["type", "is_active", "sort_order"]),
+        ]
+
+    def __str__(self):
+        return f"{self.type}:{self.code}"
+
+
 class Campaign(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     creator_gov_id = models.UUIDField(default=uuid7, editable=False)
@@ -30,14 +60,7 @@ class Campaign(models.Model):
             ("archived", "Archived"),
         ],
     )
-    categories = models.CharField(
-        max_length=20,
-        choices=[
-            ("community", "Community"),
-            ("charity", "Charity"),
-            ("environment", "Environment"),
-        ],
-    )
+    categories = models.CharField(max_length=50)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -81,16 +104,7 @@ class Activity(models.Model):
     title = models.CharField(max_length=100)
     description = models.TextField()
     max_participants = models.PositiveIntegerField()
-    category = models.CharField(
-        max_length=50,
-        choices=[
-            ("community_support", "Community Support"),
-            ("charity", "Charity"),
-            ("environment", "Environment"),
-            ("education", "Education"),
-            ("healthcare", "Healthcare"),
-        ],
-    )
+    category = models.CharField(max_length=50)
     status = models.CharField(
         max_length=20,
         choices=[

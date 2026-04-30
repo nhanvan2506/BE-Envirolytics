@@ -4,6 +4,7 @@ from rest_framework import permissions
 
 logger = logging.getLogger(__name__)
 CANONICAL_ADMIN_ROLE = "admin"
+CANONICAL_LOCAL_GOVERNMENT_ROLE = "localgovernment"
 
 
 def normalize_role_name(role):
@@ -76,7 +77,9 @@ class IsLocalGovernment(permissions.BasePermission):
             )
             return False
 
-        if role != "LocalGovernment":
+        normalized_role = normalize_role_name(role)
+        normalized_role = normalized_role.replace("_", "") if normalized_role else None
+        if normalized_role != CANONICAL_LOCAL_GOVERNMENT_ROLE:
             logger.warning(
                 f"IsLocalGovernment permission DENIED for user {user_id}: "
                 f"Required role: 'LocalGovernment', Got role: '{role}'. "
@@ -229,6 +232,24 @@ class IsOwnerOrAdmin(permissions.BasePermission):
             )
 
         return is_owner
+
+
+class IsCampaignManagerOrAdmin(permissions.BasePermission):
+    """Allow admins or the campaign creator to update/delete a campaign."""
+
+    def has_permission(self, request, view):
+        return bool(
+            hasattr(request, "user")
+            and request.user
+            and getattr(request.user, "is_authenticated", False)
+        )
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        if is_admin_user(request.user):
+            return True
+        return getattr(obj, "creator_gov_id", None) == getattr(request.user, "id", None)
 
 
 class IsAuthenticated(permissions.BasePermission):

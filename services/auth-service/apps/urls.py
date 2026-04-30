@@ -15,6 +15,7 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
+from django.conf import settings
 from django.urls import include, path
 from drf_spectacular.views import (
     SpectacularAPIView,
@@ -23,17 +24,27 @@ from drf_spectacular.views import (
 )
 
 urlpatterns = [
-    path("", include("django_prometheus.urls")),
     path("api/auth/", include("api.urls")),
-    path("api/auth/schema/", SpectacularAPIView.as_view(), name="schema"),
-    path(
-        "api/auth/schema/swagger-ui/",
-        SpectacularSwaggerView.as_view(url_name="schema"),
-        name="swagger-ui",
-    ),
-    path(
-        "api/auth/schema/redoc/",
-        SpectacularRedocView.as_view(url_name="schema"),
-        name="redoc",
-    ),
 ]
+
+if getattr(settings, "EXPOSE_PROMETHEUS_METRICS", settings.DEBUG):
+    urlpatterns.insert(0, path("", include("django_prometheus.urls")))
+
+if getattr(settings, "EXPOSE_API_SCHEMA", settings.DEBUG):
+    urlpatterns.append(path("api/auth/schema/", SpectacularAPIView.as_view(), name="schema"))
+
+if getattr(settings, "EXPOSE_API_DOCS", settings.DEBUG):
+    urlpatterns.extend(
+        [
+            path(
+                "api/auth/schema/swagger-ui/",
+                SpectacularSwaggerView.as_view(url_name="schema"),
+                name="swagger-ui",
+            ),
+            path(
+                "api/auth/schema/redoc/",
+                SpectacularRedocView.as_view(url_name="schema"),
+                name="redoc",
+            ),
+        ]
+    )

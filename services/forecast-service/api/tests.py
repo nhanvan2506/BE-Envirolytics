@@ -1,4 +1,5 @@
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -96,6 +97,20 @@ class ForecastMonitoringSummaryTests(TestCase):
         self.assertEqual(data["quality_summary"]["source"], "model_artifacts")
         self.assertEqual(data["issues"]["errors"], [])
         self.assertEqual(data["issues"]["warnings"], [])
+        self.assertTrue(data["generated_at"].endswith("Z"))
+        self.assertTrue(data["stale_after"].endswith("Z"))
+        self.assertFalse(data["partial_data"])
+
+    def test_model_inventory_detects_existing_deep_learning_artifact(self):
+        from api.monitoring import _build_model_inventory
+
+        inventory = _build_model_inventory()
+
+        self.assertEqual(inventory["dependency_status"], "healthy")
+        self.assertGreaterEqual(inventory["available_models"], 1)
+        self.assertEqual(inventory["latest_model_available"], 1)
+        self.assertEqual(inventory["latest_model_filename"], "lstm_incremental.pth")
+        self.assertTrue(Path(inventory["latest_model_path"]).exists())
 
     def test_monitoring_summary_degrades_when_model_artifacts_are_missing(self):
         response = self.client.get(reverse("admin-monitoring-summary"))
@@ -123,3 +138,4 @@ class ForecastMonitoringSummaryTests(TestCase):
             data["issues"]["warnings"][0]["code"],
             "model_artifacts_unavailable",
         )
+        self.assertTrue(data["partial_data"])

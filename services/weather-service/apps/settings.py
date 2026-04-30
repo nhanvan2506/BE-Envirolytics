@@ -26,7 +26,7 @@ env.read_env(BASE_DIR / ".env")
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env("SECRET_KEY", default="")
+SECRET_KEY = env("SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool("DEBUG", default=False)
@@ -141,8 +141,9 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": "HS256",
-    "SIGNING_KEY": SECRET_KEY,
+    "ALGORITHM": env("JWT_ALGORITHM", default="RS256"),
+    "SIGNING_KEY": "",
+    "VERIFYING_KEY": env("JWT_PUBLIC_KEY"),
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -233,11 +234,11 @@ MINIO_ENDPOINT_EXTERNAL = env(
 )
 MINIO_ROOT_USER = env(
     "MINIO_ROOT_USER",
-    default=env("AWS_ACCESS_KEY_ID", default="minioadmin"),
+    default=env("AWS_ACCESS_KEY_ID", default=""),
 )
 MINIO_ROOT_PASSWORD = env(
     "MINIO_ROOT_PASSWORD",
-    default=env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword"),
+    default=env("AWS_SECRET_ACCESS_KEY", default=""),
 )
 MINIO_BUCKET_WEATHER = env(
     "MINIO_BUCKET_WEATHER",

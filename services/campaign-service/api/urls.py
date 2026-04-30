@@ -1,13 +1,24 @@
 from django.urls import path
 
 from .monitoring import MonitoringSummaryView
-from .views import activity_views, attachment_views, campaign_views, participation_views
+from .views import activity_views, attachment_views, campaign_views, master_data_views, participation_views
 
 urlpatterns = [
     path(
         "admin/monitoring-summary/",
         MonitoringSummaryView.as_view(),
         name="admin-monitoring-summary",
+    ),
+    path("master-data/", master_data_views.MasterDataListView.as_view(), name="master-data-list"),
+    path(
+        "admin/master-data/",
+        master_data_views.AdminMasterDataListCreateView.as_view(),
+        name="admin-master-data-list-create",
+    ),
+    path(
+        "admin/master-data/<uuid:pk>/",
+        master_data_views.AdminMasterDataDetailView.as_view(),
+        name="admin-master-data-detail",
     ),
     # ============================================================
     # CAMPAIGN ENDPOINTS
@@ -27,16 +38,13 @@ urlpatterns = [
     path(
         "create/", campaign_views.CampaignCreateView.as_view(), name="campaign-create"
     ),
-    # Retrieve campaign details (read-only, anyone can access)
-    # GET /api/campaign/{campaign_id}/
+    # Retrieve, update, or delete campaign.
+    # GET/PATCH/PUT/DELETE /api/campaign/{campaign_id}/
     path(
         "<uuid:pk>/",
-        campaign_views.CampaignDetailView.as_view(),
+        campaign_views.CampaignRetrieveUpdateDestroyView.as_view(),
         name="campaign-detail",
     ),
-    # Alternative: Retrieve, Update, Delete campaign (owner only)
-    # Uncomment the line below and comment out CampaignDetailView to enable full CRUD
-    # path('<uuid:pk>/', campaign_views.CampaignRetrieveUpdateDestroyView.as_view(), name='campaign-detail'),
     # ============================================================
     # ACTIVITY ENDPOINTS (nested under campaigns)
     # ============================================================
@@ -77,6 +85,11 @@ urlpatterns = [
         "<uuid:pk>/activity/<uuid:activity_pk>/participants/create/",
         participation_views.ActivityParticipantCreateView.as_view(),
         name="activity-participant-create",
+    ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/me/cancel/",
+        participation_views.ActivityParticipantSelfCancelView.as_view(),
+        name="activity-participant-self-cancel",
     ),
     # Check if user joined activity
     # GET /api/campaign/{campaign_id}/activity/{activity_id}/check-joined/

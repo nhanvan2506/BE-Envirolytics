@@ -32,8 +32,8 @@ SECRET_KEY = env("SECRET_KEY")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool("DEBUG", default=False)
 
-ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["*"])
-ALLOWED_HOSTS.extend(["auth-service", "auth-service:8000", "*"])
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1", "auth-service"] if DEBUG else [])
+ALLOWED_HOSTS.extend(["auth-service", "auth-service:8000"])
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
@@ -49,7 +49,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "corsheaders",
-    "api",
+    "api.apps.ApiConfig",
     "rest_framework",
     "rest_framework_simplejwt",
     "rest_framework_simplejwt.token_blacklist",
@@ -60,8 +60,26 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("api.authentication.CookieJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_RATES": {
+        "login": env("LOGIN_THROTTLE_RATE", default="5/min"),
+        "signup": env("SIGNUP_THROTTLE_RATE", default="5/min"),
+        "activation_resend": env("ACTIVATION_RESEND_THROTTLE_RATE", default="3/min"),
+        "otp": env("OTP_THROTTLE_RATE", default="5/min"),
+        "forgot_password": env("FORGOT_PASSWORD_THROTTLE_RATE", default="3/min"),
+        "reset_password_confirm": env("RESET_PASSWORD_CONFIRM_THROTTLE_RATE", default="5/min"),
+        "refresh": env("REFRESH_THROTTLE_RATE", default="20/min"),
+        "logout": env("LOGOUT_THROTTLE_RATE", default="20/min"),
+    },
 }
 
+
+JWT_ALGORITHM = env("JWT_ALGORITHM", default="RS256")
+JWT_PRIVATE_KEY = env("JWT_PRIVATE_KEY", default="")
+JWT_PUBLIC_KEY = env("JWT_PUBLIC_KEY", default="")
+ADMIN_AUDIT_AGGREGATION_MAX_RECORDS = min(
+    env.int("ADMIN_AUDIT_AGGREGATION_MAX_RECORDS", default=1000),
+    1000,
+)
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(
@@ -73,8 +91,9 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": "HS256",
-    "SIGNING_KEY": SECRET_KEY,
+    "ALGORITHM": JWT_ALGORITHM,
+    "SIGNING_KEY": JWT_PRIVATE_KEY if JWT_ALGORITHM.startswith(("RS", "ES")) else SECRET_KEY,
+    "VERIFYING_KEY": JWT_PUBLIC_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -115,9 +134,80 @@ MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9
 MINIO_ENDPOINT_EXTERNAL = env(
     "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
 )
-MINIO_ROOT_USER = env("MINIO_ROOT_USER", default="minioadmin")
-MINIO_ROOT_PASSWORD = env("MINIO_ROOT_PASSWORD", default="minioadminpassword")
-MINIO_BUCKET_IAM = env("MINIO_BUCKET_IAM", default="iam")
+MINIO_ACCESS_KEY = env("MINIO_ACCESS_KEY", default=os.getenv("AWS_ACCESS_KEY_ID", ""))
+MINIO_SECRET_KEY = env("MINIO_SECRET_KEY", default=os.getenv("AWS_SECRET_ACCESS_KEY", ""))
+MINIO_BUCKET_IAM = env("MINIO_BUCKET_IAM", default=os.getenv("MINIO_BUCKET_NAME", "iam"))
+LOGIN_FAILURE_LOCK_THRESHOLD = env.int("LOGIN_FAILURE_LOCK_THRESHOLD", default=5)
+LOGIN_LOCKOUT_MINUTES = env.int("LOGIN_LOCKOUT_MINUTES", default=15)
+FRONTEND_DEFAULT_ORIGIN = env("FRONTEND_DEFAULT_ORIGIN", default="http://localhost:5173")
+FRONTEND_ALLOWED_ORIGINS = env.list(
+    "FRONTEND_ALLOWED_ORIGINS",
+    default=[FRONTEND_DEFAULT_ORIGIN],
+)
+SERVICE_CONTROL_REDIS_URL = env("SERVICE_CONTROL_REDIS_URL", default="")
+REDIS_CACHE_URL = env("REDIS_CACHE_URL", default="")
+if not DEBUG and not REDIS_CACHE_URL:
+    raise RuntimeError("REDIS_CACHE_URL must be configured when DEBUG is false.")
+SERVICE_CONTROL_SERVICE_NAME = env("SERVICE_CONTROL_SERVICE_NAME", default="auth-service")
+AVATAR_MAX_SIZE_BYTES = env.int("AVATAR_MAX_SIZE_BYTES", default=2 * 1024 * 1024)
+AGENCY_REPORT_JSON_MAX_BYTES = env.int("AGENCY_REPORT_JSON_MAX_BYTES", default=16384)
+AGENCY_REPORT_JSON_MAX_DEPTH = env.int("AGENCY_REPORT_JSON_MAX_DEPTH", default=6)
+AGENCY_REPORT_JSON_MAX_KEYS = env.int("AGENCY_REPORT_JSON_MAX_KEYS", default=80)
+AGENCY_REPORT_JSON_MAX_ARRAY_LENGTH = env.int("AGENCY_REPORT_JSON_MAX_ARRAY_LENGTH", default=100)
+OTP_PEPPER = env("OTP_PEPPER", default=SECRET_KEY)
+TRUSTED_PROXY_CIDRS = env.list(
+    "TRUSTED_PROXY_CIDRS",
+    default=["127.0.0.1/32", "::1/128", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16"],
+)
+ALLOW_SESSIONLESS_JWT_FALLBACK = env.bool(
+    "ALLOW_SESSIONLESS_JWT_FALLBACK",
+    default=False,
+)
+CSRF_TRUSTED_BEARER_TOKENS = env.list("CSRF_TRUSTED_BEARER_TOKENS", default=[])
+TOKEN_CONFIRM_FAILURE_LIMIT = env.int("TOKEN_CONFIRM_FAILURE_LIMIT", default=5)
+TOKEN_CONFIRM_FAILURE_WINDOW_SECONDS = env.int(
+    "TOKEN_CONFIRM_FAILURE_WINDOW_SECONDS",
+    default=15 * 60,
+)
+TOKEN_CONFIRM_LOCK_SECONDS = env.int("TOKEN_CONFIRM_LOCK_SECONDS", default=15 * 60)
+MONITORING_SERVICE_TOKEN = env("MONITORING_SERVICE_TOKEN", default="")
+MONITORING_SERVICE_TOKEN_REQUIRED = env.bool(
+    "MONITORING_SERVICE_TOKEN_REQUIRED",
+    default=not DEBUG,
+)
+if MONITORING_SERVICE_TOKEN_REQUIRED and not MONITORING_SERVICE_TOKEN:
+    raise RuntimeError(
+        "MONITORING_SERVICE_TOKEN must be configured when monitoring service token enforcement is enabled."
+    )
+EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=DEBUG)
+EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=DEBUG)
+EXPOSE_PROMETHEUS_METRICS = env.bool("EXPOSE_PROMETHEUS_METRICS", default=DEBUG)
+AUDIT_IDENTIFIER_HMAC_KEY = env("AUDIT_IDENTIFIER_HMAC_KEY", default=SECRET_KEY)
+ALLOW_AGENCY_DOMAIN_AUTH_FALLBACK = env.bool(
+    "ALLOW_AGENCY_DOMAIN_AUTH_FALLBACK",
+    default=False,
+)
+SERVICE_CONTROL_FAIL_CLOSED = env.bool("SERVICE_CONTROL_FAIL_CLOSED", default=not DEBUG)
+SERVICE_CONTROL_BREAK_GLASS_FAIL_OPEN = env.bool(
+    "SERVICE_CONTROL_BREAK_GLASS_FAIL_OPEN",
+    default=False,
+)
+SERVICE_CONTROL_EXEMPT_PATH_PREFIXES = env.list(
+    "SERVICE_CONTROL_EXEMPT_PATH_PREFIXES",
+    default=[
+        "/health",
+        "/metrics",
+        "/api/auth/health",
+        "/api/auth/admin/monitoring-summary",
+    ],
+)
+ADMIN_MONITORING_ALLOWED_URLS = env.list("ADMIN_MONITORING_ALLOWED_URLS", default=[])
+ADMIN_AUDIT_ALLOWED_URLS = env.list("ADMIN_AUDIT_ALLOWED_URLS", default=[])
+PROMETHEUS_ALLOWED_URLS = env.list("PROMETHEUS_ALLOWED_URLS", default=[])
+SERVICE_CONTROL_RECONCILE_MISSING_DEFAULT_ENABLED = env.bool(
+    "SERVICE_CONTROL_RECONCILE_MISSING_DEFAULT_ENABLED",
+    default=DEBUG,
+)
 
 AUTH_USER_MODEL = "api.User"
 
@@ -127,6 +217,7 @@ MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "api.service_control.ServiceAdminControlMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -193,6 +284,21 @@ DATABASES = {
 }
 
 
+if REDIS_CACHE_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_CACHE_URL,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
 
@@ -232,14 +338,22 @@ STATIC_URL = "static/"
 # ============================================================================
 # CORS and CSRF Configuration
 # ============================================================================
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost",
-    "http://localhost:5173",
-    "http://127.0.0.1",
-    "http://127.0.0.1:5173",
-    "https://envirolytics.app",
-    "https://www.envirolytics.app",
-]
+CORS_ALLOWED_ORIGINS = env.list(
+    "CORS_ALLOWED_ORIGINS",
+    default=(
+        [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+        ]
+        if DEBUG
+        else [
+            "https://envirolytics.app",
+            "https://www.envirolytics.app",
+        ]
+    ),
+)
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -255,22 +369,31 @@ CORS_ALLOW_HEADERS = [
     "x-requested-with",
 ]
 
-CSRF_TRUSTED_ORIGINS = [
-    "http://localhost",
-    "http://localhost:5173",
-    "http://127.0.0.1",
-    "http://127.0.0.1:5173",
-    "https://envirolytics.app",
-    "https://www.envirolytics.app",
-    "https://api.envirolytics.app",
-]
+CSRF_TRUSTED_ORIGINS = env.list(
+    "CSRF_TRUSTED_ORIGINS",
+    default=(
+        [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+        ]
+        if DEBUG
+        else [
+            "https://envirolytics.app",
+            "https://www.envirolytics.app",
+            "https://api.envirolytics.app",
+        ]
+    ),
+)
+AUTH_COOKIE_DOMAIN = env("AUTH_COOKIE_DOMAIN", default=None)
 SESSION_COOKIE_SECURE = not DEBUG
 SESSION_COOKIE_SAMESITE = "Lax"
-SESSION_COOKIE_DOMAIN = None if DEBUG else ".envirolytics.app"
+SESSION_COOKIE_DOMAIN = AUTH_COOKIE_DOMAIN
 CSRF_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_HTTPONLY = False
-CSRF_COOKIE_DOMAIN = None if DEBUG else ".envirolytics.app"
+CSRF_COOKIE_DOMAIN = AUTH_COOKIE_DOMAIN
 CSRF_COOKIE_PATH = "/"
 
 # ============================================================================

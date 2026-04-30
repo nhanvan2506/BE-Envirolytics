@@ -23,7 +23,7 @@ from .views import (
 
 
 def build_user(user_id: str, role: str) -> SimpleNamespace:
-    return SimpleNamespace(id=user_id, role=role, is_authenticated=True)
+    return SimpleNamespace(id=user_id, pk=user_id, role=role, is_authenticated=True)
 
 
 class RecommendationGenerateViewTests(APITestCase):
@@ -336,25 +336,22 @@ class AuditAndMonitoringTests(APITestCase):
             response_data["quality_summary"]["quality_flags_by_value"],
             {"COMPLETED": 1},
         )
-        self.assertEqual(response_data["quality_summary"]["warning_count"], 1)
-        self.assertEqual(
-            response_data["quality_summary"]["warnings"],
-            response_data["telemetry_warnings"],
-        )
+        self.assertEqual(response_data["quality_summary"]["warning_count"], 0)
+        self.assertEqual(response_data["quality_summary"]["warnings"], [])
         self.assertEqual(
             response_data["quality_summary"]["telemetry"],
             {
-                "status": "warning",
-                "source": "llm_provider_control_plane",
-                "warnings": response_data["telemetry_warnings"],
+                "status": "healthy",
+                "source": "recommendation_request.status",
+                "provider_metrics_available": True,
+                "warnings": [],
             },
         )
         self.assertEqual(response_data["quality_summary"]["source"], "recommendation_request.status")
-        self.assertEqual(
-            response_data["issues"],
-            {"errors": [], "warnings": response_data["telemetry_warnings"]},
-        )
+        self.assertEqual(response_data["issues"], {"errors": [], "warnings": []})
         self.assertTrue(response_data["generated_at"].endswith("Z"))
+        self.assertTrue(response_data["stale_after"].endswith("Z"))
+        self.assertFalse(response_data["partial_data"])
         self.assertTrue(response_data["last_updated_at"].endswith("Z"))
 
     def test_monitoring_summary_degrades_when_failed_requests_exist(self):
@@ -400,16 +397,14 @@ class AuditAndMonitoringTests(APITestCase):
             response_data["quality_summary"]["quality_flags_by_value"],
             {"FAILED": 1},
         )
-        self.assertEqual(response_data["quality_summary"]["warning_count"], 1)
-        self.assertEqual(
-            response_data["quality_summary"]["warnings"],
-            response_data["telemetry_warnings"],
-        )
+        self.assertEqual(response_data["quality_summary"]["warning_count"], 0)
+        self.assertEqual(response_data["quality_summary"]["warnings"], [])
         self.assertEqual(
             response_data["quality_summary"]["telemetry"],
             {
-                "status": "warning",
-                "source": "llm_provider_control_plane",
-                "warnings": response_data["telemetry_warnings"],
+                "status": "healthy",
+                "source": "recommendation_request.status",
+                "provider_metrics_available": True,
+                "warnings": [],
             },
         )

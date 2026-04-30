@@ -3,6 +3,7 @@ import logging
 import urllib.error
 import urllib.request
 
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -134,13 +135,20 @@ class ActivityParticipantCreateView(generics.CreateAPIView):
         ).exists():
             raise NotFound("Activity not found in this campaign")
 
-        # prevent duplicate join
-        if Participant.objects.filter(
+        existing_participant = Participant.objects.filter(
             activity_id=activity_pk, user_id=user_id
-        ).exists():
-            raise ValidationError(
-                {"detail": "You are already a participant in this activity"}
-            )
+        ).first()
+        if existing_participant:
+            if existing_participant.status != "cancelled":
+                raise ValidationError(
+                    {"detail": "You are already a participant in this activity"}
+                )
+            existing_participant.status = "pending"
+            existing_participant.left_at = None
+            existing_participant.description = request.data.get("description", existing_participant.description)
+            existing_participant.save(update_fields=["status", "left_at", "description"])
+            serializer = self.get_serializer(existing_participant)
+            return Response(serializer.data, status=status.HTTP_200_OK)
 
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -264,13 +272,97 @@ class ActivityParticipantCheckJoinedView(generics.GenericAPIView):
         if not user_id:
             return Response({"is_joined": False}, status=status.HTTP_200_OK)
 
-        is_joined = Participant.objects.filter(
-            activity_id=activity_pk,
-            activity__campaign_id=campaign_id,
-            user_id=user_id,
-        ).exists()
+        participant = (
+            Participant.objects.select_related("activity")
+            .filter(
+                activity_id=activity_pk,
+                activity__campaign_id=campaign_id,
+                user_id=user_id,
+            )
+            .first()
+        )
+        if not participant:
+            return Response(
+                {
+                    "is_joined": False,
+                    "participant_id": None,
+                    "status": None,
+                    "can_cancel": False,
+                    "cancel_reason": "Not joined.",
+                },
+                status=status.HTTP_200_OK,
+            )
 
-        return Response({"is_joined": is_joined}, status=status.HTTP_200_OK)
+        can_cancel, cancel_reason = get_cancel_eligibility(participant.activity, participant)
+        return Response(
+            {
+                "is_joined": participant.status != "cancelled",
+                "participant_id": str(participant.id),
+                "status": participant.status,
+                "can_cancel": can_cancel,
+                "cancel_reason": cancel_reason,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ActivityParticipantSelfCancelView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        user_id = getattr(request.user, "id", None)
+        activity_pk = self.kwargs.get("activity_pk")
+        campaign_id = self.kwargs.get("pk")
+
+        if not user_id:
+            raise ValidationError({"detail": "User information not available from token"})
+
+        participant = (
+            Participant.objects.select_related("activity")
+            .filter(
+                activity_id=activity_pk,
+                activity__campaign_id=campaign_id,
+                user_id=user_id,
+            )
+            .first()
+        )
+        if not participant:
+            raise NotFound("Participant not found")
+
+        can_cancel, cancel_reason = get_cancel_eligibility(participant.activity, participant)
+        if not can_cancel:
+            response_data = {"detail": cancel_reason}
+            if participant.activity.status == "in_progress":
+                response_data["contact"] = {"message": "Please contact person in charge or local government to leave."}
+            return Response(response_data, status=status.HTTP_409_CONFLICT)
+
+        before_snapshot = build_instance_snapshot(participant)
+        participant.status = "cancelled"
+        participant.left_at = timezone.now()
+        participant.save(update_fields=["status", "left_at"])
+        log_audit_event(
+            request=request,
+            action_code="campaign.participant.cancel",
+            target_entity="Participant",
+            target_id=participant.id,
+            changes_json=build_changes(before_snapshot, build_instance_snapshot(participant)),
+        )
+        return Response(
+            {"status": participant.status, "left_at": participant.left_at},
+            status=status.HTTP_200_OK,
+        )
+
+
+def get_cancel_eligibility(activity, participant):
+    if participant.status == "cancelled":
+        return False, "Participation is already cancelled."
+    if activity.status == "in_progress":
+        return False, "Activity is in progress. Please contact person in charge to leave."
+    if activity.status not in ("planned", "open"):
+        return False, "Activity cannot be cancelled in its current status."
+    if activity.start_at <= timezone.localdate():
+        return False, "Activity has already started. Please contact person in charge to leave."
+    return True, None
 
 
 class MyParticipationSummaryView(APIView):

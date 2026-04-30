@@ -9,7 +9,7 @@ services:
         environment:
             POSTGRES_DB: ${DB_NAME:-auth_db}
             POSTGRES_USER: ${DB_USER:-auth_user}
-            POSTGRES_PASSWORD: ${DB_PASSWORD:-auth_password}
+            POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in local shell before running compose}
         ports:
             - '5432:5432'
         volumes:
@@ -35,11 +35,11 @@ services:
         restart: on-failure
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${DB_NAME:-auth_db}
             DB_USER: ${DB_USER:-auth_user}
-            DB_PASSWORD: ${DB_PASSWORD:-auth_password}
+            DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in local shell before running compose}
             DB_HOST: auth-db
             DB_PORT: 5432
         ports:

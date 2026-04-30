@@ -7,7 +7,7 @@ from rest_framework.pagination import PageNumberPagination
 
 from ..audit import build_changes, build_instance_snapshot, log_audit_event
 from ..models import AuditLog, Campaign
-from ..permissions import IsAdmin, IsAuthenticated, IsLocalGovernment, IsOwner
+from ..permissions import IsAdmin, IsAuthenticated, IsCampaignManagerOrAdmin, IsLocalGovernment
 from ..serializers import AuditLogReadSerializer, CampaignListSerializer, CampaignSerializer
 
 
@@ -164,7 +164,7 @@ class CampaignRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
 
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
-    permission_classes = [IsOwner]
+    permission_classes = [IsCampaignManagerOrAdmin]
 
     def perform_update(self, serializer):
         campaign = self.get_object()

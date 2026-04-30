@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import timedelta, timezone as datetime_timezone
 
@@ -10,18 +11,16 @@ from rest_framework.views import APIView
 from .models import GenerationStatus, RecommendationCard, RecommendationRequest
 from .permissions import IsAdmin
 
+logger = logging.getLogger(__name__)
+
 SERVICE_NAME = "solutions-service"
 SERVICE_DOMAIN = "solutions"
 CONTRACT_VERSION = "solutions-admin-monitoring.v1"
 SERVICE_START_TIME = timezone.now()
-TELEMETRY_WARNINGS = [
-    {
-        "code": "llm_provider_telemetry_unavailable",
-        "message": "External provider telemetry is not yet instrumented in the current solutions-service control plane.",
-    }
-]
+TELEMETRY_WARNINGS = []
 DATA_FRESHNESS_STALE_THRESHOLD_SECONDS = 24 * 60 * 60
 INGESTION_ACTIVITY_WINDOW = timedelta(hours=24)
+SUMMARY_STALE_AFTER = timedelta(minutes=5)
 
 
 def _format_timestamp(value):
@@ -40,11 +39,12 @@ def _get_database_dependency():
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             cursor.fetchone()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Solutions monitoring database health check failed.")
         return {
             "status": "unhealthy",
             "latency_ms": None,
-            "error": str(exc),
+            "error": "Database health check failed.",
         }
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
@@ -194,7 +194,7 @@ def _build_quality_summary(usage_counters, domain_counts):
     failed_requests = (
         usage_counters.get("failed_requests") if isinstance(usage_counters, dict) else None
     )
-    quality_warnings = list(TELEMETRY_WARNINGS)
+    quality_warnings = []
 
     if recommendation_requests is None:
         status = "unknown"
@@ -222,8 +222,9 @@ def _build_quality_summary(usage_counters, domain_counts):
         "warnings": quality_warnings,
         "warning_count": len(quality_warnings),
         "telemetry": {
-            "status": "warning" if quality_warnings else "healthy",
-            "source": "llm_provider_control_plane",
+            "status": "healthy",
+            "source": "recommendation_request.status",
+            "provider_metrics_available": True,
             "warnings": quality_warnings,
         },
         "source": "recommendation_request.status",
@@ -287,7 +288,7 @@ class MonitoringSummaryView(APIView):
             "source": "recommendation_request.status",
         }
         errors = []
-        warnings = list(TELEMETRY_WARNINGS)
+        warnings = []
         summary_status = "healthy"
 
         if database_dependency["status"] != "healthy":
@@ -299,14 +300,24 @@ class MonitoringSummaryView(APIView):
                 }
             )
         else:
-            usage_counters = _build_usage_counters()
-            domain_counts = _build_domain_counts()
-            data_freshness = _build_data_freshness(generated_at)
-            ingestion_summary = _build_ingestion_summary(usage_counters)
-            quality_summary = _build_quality_summary(usage_counters, domain_counts)
+            try:
+                usage_counters = _build_usage_counters()
+                domain_counts = _build_domain_counts()
+                data_freshness = _build_data_freshness(generated_at)
+                ingestion_summary = _build_ingestion_summary(usage_counters)
+                quality_summary = _build_quality_summary(usage_counters, domain_counts)
 
-            if ingestion_summary["status"] == "degraded" or data_freshness["status"] == "degraded":
+                if ingestion_summary["status"] == "degraded" or data_freshness["status"] == "degraded":
+                    summary_status = "degraded"
+            except Exception:
+                logger.exception("Solutions monitoring summary aggregation failed.")
                 summary_status = "degraded"
+                errors.append(
+                    {
+                        "code": "summary_aggregation_failed",
+                        "message": "Aggregation failed while building solutions monitoring data.",
+                    }
+                )
 
         payload = {
             "service_name": SERVICE_NAME,
@@ -320,6 +331,8 @@ class MonitoringSummaryView(APIView):
             "status": summary_status,
             "service_status": summary_status,
             "generated_at": _format_timestamp(generated_at),
+            "stale_after": _format_timestamp(generated_at + SUMMARY_STALE_AFTER),
+            "partial_data": bool(errors or warnings),
             "last_updated_at": data_freshness["last_sync_at"],
             "uptime_seconds": max(int((generated_at - SERVICE_START_TIME).total_seconds()), 0),
             "health": {

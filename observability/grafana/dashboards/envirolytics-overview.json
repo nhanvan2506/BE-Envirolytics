@@ -35,16 +35,25 @@
                         {
                             "options": {
                                 "0": {
+                                    "color": "red",
                                     "text": "Down"
-                                },
-                                "1": {
-                                    "text": "Up"
                                 }
                             },
                             "type": "value"
+                        },
+                        {
+                            "options": {
+                                "from": 1,
+                                "result": {
+                                    "color": "green",
+                                    "text": "Up"
+                                },
+                                "to": 100
+                            },
+                            "type": "range"
                         }
                     ],
-                    "max": 1,
+                    "max": 100,
                     "min": 0,
                     "thresholds": {
                         "mode": "absolute",
@@ -64,19 +73,21 @@
                 "overrides": []
             },
             "gridPos": {
-                "h": 8,
+                "h": 4,
                 "w": 24,
                 "x": 0,
                 "y": 0
             },
             "id": 1,
             "options": {
-                "colorMode": "value",
+                "colorMode": "background_solid",
                 "graphMode": "none",
-                "justifyMode": "center",
+                "justifyMode": "auto",
                 "orientation": "horizontal",
                 "reduceOptions": {
-                    "calcs": ["lastNotNull"],
+                    "calcs": [
+                        "lastNotNull"
+                    ],
                     "fields": "",
                     "values": false
                 },
@@ -92,11 +103,12 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "up{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}",
+                    "expr": "sum by(job) (up{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"})",
                     "instant": true,
                     "legendFormat": "{{job}}",
                     "range": false,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "Service Availability",
@@ -175,10 +187,11 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "sum by (job) (rate(django_http_requests_total_by_method_total{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m])) or sum by (job) (rate(django_http_requests_before_middlewares_total{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m]))",
+                    "expr": "sum by (job) (rate(django_http_requests_total_by_method_total{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m])) or sum by (job) (rate(django_http_requests_before_middlewares_total{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m]))",
                     "legendFormat": "{{job}}",
                     "range": true,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "Request Rate (5m)",
@@ -257,10 +270,11 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "histogram_quantile(0.95, sum by (le, job) (rate(django_http_requests_latency_seconds_by_view_method_bucket{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m]))) or histogram_quantile(0.95, sum by (le, job) (rate(django_http_requests_before_middlewares_bucket{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m])))",
+                    "expr": "histogram_quantile(0.95, sum by (le, job) (rate(django_http_requests_latency_seconds_by_view_method_bucket{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m]))) or histogram_quantile(0.95, sum by (le, job) (rate(django_http_requests_before_middlewares_bucket{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m])))",
                     "legendFormat": "{{job}} p95",
                     "range": true,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "Request Latency P95",
@@ -339,10 +353,11 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "sum by (job) (rate(django_http_responses_total_by_status_total{job=~\"auth-service|campaign-service|feedback-service|weather-service\",status=~\"5..\"}[5m])) / clamp_min(sum by (job) (rate(django_http_responses_total_by_status_total{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m])), 0.0001)",
+                    "expr": "sum by (job) (rate(django_http_responses_total_by_status_total{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\",status=~\"5..\"}[5m])) / clamp_min(sum by (job) (rate(django_http_responses_total_by_status_total{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m])), 0.0001)",
                     "legendFormat": "{{job}}",
                     "range": true,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "5xx Error Ratio",
@@ -421,10 +436,11 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "process_resident_memory_bytes{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}",
+                    "expr": "process_resident_memory_bytes{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}",
                     "legendFormat": "{{job}}",
                     "range": true,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "Process Memory",
@@ -503,25 +519,31 @@
                         "uid": "prometheus"
                     },
                     "editorMode": "code",
-                    "expr": "rate(process_cpu_seconds_total{job=~\"auth-service|campaign-service|feedback-service|weather-service\"}[5m])",
+                    "expr": "rate(process_cpu_seconds_total{job=~\"auth-service|campaign-service|forecast-service|feedback-service|weather-service|solutions-service\"}[5m])",
                     "legendFormat": "{{job}}",
                     "range": true,
-                    "refId": "A"
+                    "refId": "A",
+                    "interval": "30s"
                 }
             ],
             "title": "CPU Usage Rate",
             "type": "timeseries"
         }
     ],
-    "refresh": "30s",
+    "refresh": "1m",
     "schemaVersion": 39,
     "style": "dark",
-    "tags": ["envirolytics", "prometheus", "services"],
+    "tags": [
+        "envirolytics",
+        "prometheus",
+        "services",
+        "local"
+    ],
     "templating": {
         "list": []
     },
     "time": {
-        "from": "now-6h",
+        "from": "now-1h",
         "to": "now"
     },
     "timepicker": {},

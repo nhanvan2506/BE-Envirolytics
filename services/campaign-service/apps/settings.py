@@ -141,8 +141,9 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": "HS256",
-    "SIGNING_KEY": SECRET_KEY,
+    "ALGORITHM": env("JWT_ALGORITHM", default="RS256"),
+    "SIGNING_KEY": "",
+    "VERIFYING_KEY": env("JWT_PUBLIC_KEY"),
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -231,8 +232,8 @@ MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9
 MINIO_ENDPOINT_EXTERNAL = env(
     "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
 )
-MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="minioadmin")
-MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="minioadminpassword")
+MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="")
+MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="")
 MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="campaign")
 
 # ============================================================================

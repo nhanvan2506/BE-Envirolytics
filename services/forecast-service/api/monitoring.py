@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from pathlib import Path
@@ -12,20 +13,26 @@ from rest_framework.views import APIView
 
 from .models import Prediction
 
+logger = logging.getLogger(__name__)
+
 SERVICE_NAME = "forecast-service"
 SERVICE_DOMAIN = "forecast"
 CONTRACT_VERSION = "forecast-admin-monitoring.v1"
 SERVICE_START_TIME = timezone.now()
 PREDICTION_STALE_THRESHOLD_SECONDS = 24 * 60 * 60
-MODEL_DIRECTORY = (
+SUMMARY_STALE_AFTER = timedelta(minutes=5)
+MODEL_DIRECTORIES = (
     Path(__file__).resolve().parents[1]
     / "incremental_learning"
     / "weather_incremental"
-    / "models"
+    / "models",
+    Path(__file__).resolve().parents[1] / "deep_learning" / "models",
 )
 MODEL_PATTERNS = (
     "new_incremental_gcn_st_lstm_rolling_*.pt",
     "model_*.pt",
+    "*.pt",
+    "*.pth",
 )
 
 
@@ -62,11 +69,12 @@ def _get_database_dependency():
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             cursor.fetchone()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Forecast monitoring database health check failed.")
         return {
             "status": "unhealthy",
             "latency_ms": None,
-            "error": str(exc),
+            "error": "Database health check failed.",
         }
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
@@ -77,22 +85,24 @@ def _get_database_dependency():
 
 
 def _iter_model_artifact_paths():
-    if not MODEL_DIRECTORY.exists():
-        return []
-
     candidates = []
-    latest_alias = MODEL_DIRECTORY / "latest.pt"
-    if latest_alias.exists():
-        candidates.append(latest_alias)
 
-    for pattern in MODEL_PATTERNS:
-        candidates.extend(
-            sorted(
-                MODEL_DIRECTORY.glob(pattern),
-                key=lambda path: path.stat().st_mtime,
-                reverse=True,
+    for model_directory in MODEL_DIRECTORIES:
+        if not model_directory.exists():
+            continue
+
+        latest_alias = model_directory / "latest.pt"
+        if latest_alias.exists():
+            candidates.append(latest_alias)
+
+        for pattern in MODEL_PATTERNS:
+            candidates.extend(
+                sorted(
+                    model_directory.glob(pattern),
+                    key=lambda path: path.stat().st_mtime,
+                    reverse=True,
+                )
             )
-        )
 
     deduplicated_candidates = []
     seen_paths = set()
@@ -375,12 +385,13 @@ class MonitoringSummaryView(APIView):
 
                 if data_freshness["status"] == "degraded":
                     summary_status = "degraded"
-            except Exception as exc:
+            except Exception:
+                logger.exception("Forecast monitoring summary aggregation failed.")
                 summary_status = "degraded"
                 errors.append(
                     {
                         "code": "summary_aggregation_failed",
-                        "message": str(exc),
+                        "message": "Aggregation failed while building forecast monitoring data.",
                     }
                 )
 
@@ -423,5 +434,7 @@ class MonitoringSummaryView(APIView):
             },
             "last_updated_at": _format_timestamp(last_updated_at),
             "generated_at": _format_timestamp(generated_at),
+            "stale_after": _format_timestamp(generated_at + SUMMARY_STALE_AFTER),
+            "partial_data": bool(errors or warnings),
         }
         return Response(response_data)

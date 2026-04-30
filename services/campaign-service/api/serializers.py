@@ -4,7 +4,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Activity, Attachment, AuditLog, Campaign, Participant
+from .models import Activity, Attachment, AuditLog, Campaign, MasterDataItem, Participant
 from .utils import (
     calculate_file_hash,
     delete_file_from_s3,
@@ -15,6 +15,33 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def validate_active_master_data_code(item_type, code, field_name):
+    if not MasterDataItem.objects.filter(
+        type=item_type,
+        code=code,
+        is_active=True,
+    ).exists():
+        raise serializers.ValidationError(
+            {field_name: f"Invalid or inactive {item_type} code."}
+        )
+
+
+class MasterDataItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MasterDataItem
+        fields = [
+            "id",
+            "type",
+            "code",
+            "name",
+            "is_active",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
 
 
 class CampaignSerializer(serializers.ModelSerializer):
@@ -62,6 +89,10 @@ class CampaignSerializer(serializers.ModelSerializer):
     def get_created_by(self, obj):
         """Return creator info as a nested object"""
         return {"id": str(obj.creator_gov_id), "name": obj.creator_name}
+
+    def validate_categories(self, value):
+        validate_active_master_data_code("campaign_category", value, "categories")
+        return value
 
     def create(self, validated_data):
         request = self.context.get("request")
@@ -143,6 +174,10 @@ class ActivitySerializer(serializers.ModelSerializer):
         if hasattr(obj, "campaign") and obj.campaign:
             return obj.campaign.creator_name
         return "Unknown"
+
+    def validate_category(self, value):
+        validate_active_master_data_code("activity_category", value, "category")
+        return value
 
     def create(self, validated_data):
         campaign_id = self.context.get("campaign_id")
