@@ -187,16 +187,6 @@ urlpatterns = [
         name="agency-logo-upload",
     ),
     path(
-        "agencies/report/preview/",
-        views.AgencyReportPreviewView.as_view(),
-        name="agency-report-preview",
-    ),
-    path(
-        "agencies/report/",
-        views.AgencyReportCreateView.as_view(),
-        name="agency-report-create",
-    ),
-    path(
         "agencies/<uuid:id>/",
         views.AgencyRetrieveView.as_view(),
         name="agency-detail",

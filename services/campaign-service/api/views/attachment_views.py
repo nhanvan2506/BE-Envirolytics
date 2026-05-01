@@ -20,9 +20,11 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
+from ..access import attachments_for_owner, can_manage_attachment_owner, can_read_attachment, resolve_attachment_owner
 from ..audit import build_instance_snapshot, log_audit_event
 from ..models import Activity, Attachment, Campaign, Participant
 from ..permissions import IsAuthenticated, IsLocalGovernment
+from ..utils import generate_presigned_download_url
 from ..serializers import (
     AttachmentReadSerializer,
     AttachmentUploadSerializer,
@@ -57,6 +59,7 @@ class AttachmentUploadView(generics.CreateAPIView):
     serializer_class = AttachmentUploadSerializer
     permission_classes = [IsLocalGovernment]
     parser_classes = [MultiPartParser, FormParser]
+    throttle_scope = "campaign_upload"
 
     def perform_create(self, serializer):
         attachment = serializer.save()
@@ -95,13 +98,13 @@ class AttachmentListView(generics.ListAPIView):
         )
 
         if not owner_type_str or not owner_id:
-            return Attachment.objects.none()
+            raise ValidationError({"detail": "owner_type and owner_id are required."})
 
         # Validate UUID format to avoid 500 Server Error
         try:
             uuid.UUID(str(owner_id))
         except ValueError:
-            return Attachment.objects.none()
+            raise ValidationError({"owner_id": "Invalid UUID format."})
 
         model_map = {
             "campaign": Campaign,
@@ -111,23 +114,56 @@ class AttachmentListView(generics.ListAPIView):
 
         model_class = model_map.get(owner_type_str.lower())
         if not model_class:
-            return Attachment.objects.none()
+            raise ValidationError({"owner_type": "Invalid owner type."})
 
         # Verify owner exists (safe query thanks to UUID validation above)
         if not model_class.objects.filter(id=owner_id).exists():
-            return Attachment.objects.none()
+            raise NotFound(f"{owner_type_str.capitalize()} not found.")
 
-        content_type = ContentType.objects.get_for_model(model_class)
+        queryset, _ = attachments_for_owner(owner_type_str.lower(), owner_id, include_deleted)
+        allowed_ids = [item.id for item in queryset if can_read_attachment(self.request.user, item)]
+        return queryset.filter(id__in=allowed_ids).order_by("-created_at")
 
-        queryset = Attachment.objects.filter(
-            owner_type=content_type,
-            owner_id=owner_id,
+
+class AttachmentDownloadView(generics.RetrieveAPIView):
+    """Return file URL only after attachment permission checks."""
+
+    permission_classes = [IsAuthenticated]
+    queryset = Attachment.objects.filter(is_deleted=False)
+    lookup_field = "id"
+
+    def get_object(self):
+        attachment = super().get_object()
+        if not can_read_attachment(self.request.user, attachment):
+            raise PermissionDenied("You do not have permission to download this attachment.")
+        return attachment
+
+    def retrieve(self, request, *args, **kwargs):
+        attachment = self.get_object()
+        response = Response(
+            {
+                "id": str(attachment.id),
+                "file_url": generate_presigned_download_url(
+                    attachment.file_key,
+                    filename=attachment.file_name,
+                ),
+            },
+            status=status.HTTP_200_OK,
         )
-
-        if not include_deleted:
-            queryset = queryset.filter(is_deleted=False)
-
-        return queryset.order_by("-created_at")
+        response["Cache-Control"] = "no-store"
+        log_audit_event(
+            request=request,
+            action_code="campaign.attachment.download",
+            target_entity="Attachment",
+            target_id=attachment.id,
+            changes_json={
+                "attachment": build_instance_snapshot(
+                    attachment,
+                    include_fields=("id", "owner_id", "file_name", "file_size", "mime_type"),
+                )
+            },
+        )
+        return response
 
 
 class AttachmentDetailView(generics.RetrieveAPIView):
@@ -139,6 +175,12 @@ class AttachmentDetailView(generics.RetrieveAPIView):
     permission_classes = [IsAuthenticated]
     queryset = Attachment.objects.filter(is_deleted=False)
     lookup_field = "id"
+
+    def get_object(self):
+        attachment = super().get_object()
+        if not can_read_attachment(self.request.user, attachment):
+            raise PermissionDenied("You do not have permission to view this attachment.")
+        return attachment
 
 
 class AttachmentDeleteView(generics.GenericAPIView):
@@ -155,89 +197,23 @@ class AttachmentDeleteView(generics.GenericAPIView):
     queryset = Attachment.objects.filter(is_deleted=False)
     lookup_field = "id"
 
+    def get_object(self):
+        attachment = super().get_object()
+        owner = resolve_attachment_owner(attachment)
+        if can_manage_attachment_owner(self.request.user, owner):
+            return attachment
+        logger.warning("Permission denied for attachment delete request")
+        raise PermissionDenied("You do not have permission to delete this attachment.")
+
     def delete(self, request, *args, **kwargs):
-        """Handle DELETE request for soft-delete."""
-        return self._perform_soft_delete()
-
-    def patch(self, request, *args, **kwargs):
-        """Handle PATCH request for soft-delete."""
-        return self._perform_soft_delete()
-
-    def _perform_soft_delete(self):
-        """Perform the soft delete operation."""
         instance = self.get_object()
         self.perform_destroy(instance)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    def get_object(self):
-        attachment = super().get_object()
-        user_id = getattr(self.request.user, "id", None)
-
-        logger.info(
-            f"AttachmentDeleteView.get_object - User ID: {user_id}, type: {type(user_id)}"
-        )
-        logger.info(
-            f"AttachmentDeleteView.get_object - Attachment uploader_id: {attachment.uploader_id}, type: {type(attachment.uploader_id)}"
-        )
-        logger.info(
-            f"AttachmentDeleteView.get_object - Match: {attachment.uploader_id == user_id}"
-        )
-
-        # Check if user is the uploader
-        if str(attachment.uploader_id) == str(user_id):
-            logger.info("Permission granted: user is uploader")
-            return attachment
-
-        # Check if user is the owner of the parent object using ContentType
-        owner_type = attachment.owner_type
-        model_class = owner_type.model_class()
-        logger.info(
-            f"AttachmentDeleteView.get_object - Owner type: {model_class}, Owner ID: {attachment.owner_id}"
-        )
-
-        # For Campaign: check creator_gov_id
-        if model_class == Campaign:
-            campaign = Campaign.objects.filter(id=attachment.owner_id).first()
-            if campaign:
-                logger.info(
-                    f"Campaign creator_gov_id: {campaign.creator_gov_id}, User ID: {user_id}"
-                )
-                if str(campaign.creator_gov_id) == str(user_id):
-                    logger.info("Permission granted: user is campaign creator")
-                    return attachment
-
-        # For Activity: check campaign creator
-        elif model_class == Activity:
-            activity = (
-                Activity.objects.select_related("campaign")
-                .filter(id=attachment.owner_id)
-                .first()
-            )
-            if activity and activity.campaign:
-                logger.info(
-                    f"Activity's campaign creator_gov_id: {activity.campaign.creator_gov_id}, User ID: {user_id}"
-                )
-                if str(activity.campaign.creator_gov_id) == str(user_id):
-                    logger.info(
-                        "Permission granted: user is activity's campaign creator"
-                    )
-                    return attachment
-
-        # For Participant: check if user is the participant
-        elif model_class == Participant:
-            participant = Participant.objects.filter(id=attachment.owner_id).first()
-            if participant:
-                logger.info(
-                    f"Participant user_id: {participant.user_id}, User ID: {user_id}"
-                )
-                if str(participant.user_id) == str(user_id):
-                    logger.info("Permission granted: user is participant")
-                    return attachment
-
-        logger.warning(
-            f"Permission denied for user {user_id} to delete attachment {attachment.id}"
-        )
-        raise PermissionDenied("You do not have permission to delete this attachment.")
+    def patch(self, request, *args, **kwargs):
+        instance = self.get_object()
+        self.perform_destroy(instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_destroy(self, instance):
         """
@@ -298,10 +274,6 @@ class AttachmentsByOwnerView(generics.ListAPIView):
         if not model_class.objects.filter(id=owner_id).exists():
             raise NotFound(f"{owner_type_str.capitalize()} not found.")
 
-        content_type = ContentType.objects.get_for_model(model_class)
-
-        return Attachment.objects.filter(
-            owner_type=content_type,
-            owner_id=owner_id,
-            is_deleted=False,
-        ).order_by("-created_at")
+        queryset, _ = attachments_for_owner(model_class.__name__.lower(), owner_id, False)
+        allowed_ids = [item.id for item in queryset if can_read_attachment(self.request.user, item)]
+        return queryset.filter(id__in=allowed_ids).order_by("-created_at")

@@ -75,14 +75,41 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "campaign_join": env("CAMPAIGN_JOIN_THROTTLE_RATE", default="20/min"),
+        "campaign_monitoring": env("CAMPAIGN_MONITORING_THROTTLE_RATE", default="30/min"),
+        "campaign_upload": env("CAMPAIGN_UPLOAD_THROTTLE_RATE", default="10/min"),
+        "campaign_write": env("CAMPAIGN_WRITE_THROTTLE_RATE", default="60/min"),
+    },
 }
+
+EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=False)
+EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=False)
+ATTACHMENT_MAX_UPLOAD_SIZE_BYTES = env.int("ATTACHMENT_MAX_UPLOAD_SIZE_BYTES", default=5 * 1024 * 1024)
+ATTACHMENT_ALLOWED_EXTENSIONS = env.list(
+    "ATTACHMENT_ALLOWED_EXTENSIONS",
+    default=[".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt", ".csv"],
+)
+ATTACHMENT_ALLOWED_MIME_TYPES = env.list(
+    "ATTACHMENT_ALLOWED_MIME_TYPES",
+    default=["image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "text/csv"],
+)
+CAMPAIGN_ATTACHMENT_MAX_FILES_PER_OWNER = env.int("CAMPAIGN_ATTACHMENT_MAX_FILES_PER_OWNER", default=10)
+CAMPAIGN_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS = env.int("CAMPAIGN_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS", default=300)
+TRUSTED_PROXY_CIDRS = env.list(
+    "TRUSTED_PROXY_CIDRS",
+    default=["127.0.0.1/32", "::1/128", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16"],
+)
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Campaign Service API",
     "DESCRIPTION": "Campaign Service API for managing campaigns and campaign-related operations",
     "VERSION": "1.0.0",
-    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
-    "SERVE_AUTHENTICATION": None,
+    "SERVE_INCLUDE_SCHEMA": EXPOSE_API_SCHEMA,
+    "SERVE_PERMISSIONS": ["api.permissions.IsAdmin"],
     "SCHEMA_PATH_PREFIX": "/api/",
     "SERVERS": [
         {
@@ -228,13 +255,16 @@ STATIC_URL = "static/"
 # ============================================================================
 # MinIO S3 Configuration
 # ============================================================================
-MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9000")
+MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default=os.getenv("MINIO_ENDPOINT_INTERNAL", "http://minio:9000"))
 MINIO_ENDPOINT_EXTERNAL = env(
-    "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
+    "MINIO_ENDPOINT_EXTERNAL", default=os.getenv("MINIO_ENDPOINT_EXTERNAL", "http://localhost:9000")
 )
-MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="")
-MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="")
-MINIO_BUCKET_CAMPAIGN = env("MINIO_BUCKET_NAME", default="campaign")
+MINIO_ACCESS_KEY = env("CAMPAIGN_MINIO_ACCESS_KEY", default="")
+MINIO_SECRET_KEY = env("CAMPAIGN_MINIO_SECRET_KEY", default="")
+MINIO_BUCKET_CAMPAIGN = env(
+    "MINIO_BUCKET_CAMPAIGN",
+    default=os.getenv("CAMPAIGN_MINIO_BUCKET", os.getenv("MINIO_BUCKET_NAME", "campaign")),
+)
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)

@@ -27,7 +27,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from uuid6 import uuid7
 
 from ..audit import build_changes, build_instance_snapshot, hash_audit_identifier, log_audit_event
-from ..models import Agency, AgencyReport, AuditLog, User, UserSession, VerifyToken
+from ..models import Agency, AuditLog, User, UserSession, VerifyToken
 from ..permissions import IsAdmin, IsOwnerOrAdmin
 from ..security import (
     AUTH_COOKIE_NAMES,
@@ -53,7 +53,6 @@ from ..serializers import (
     AdminUserUpdateSerializer,
     AgencyCreateSerializer,
     AgencyReadSerializer,
-    AgencyReportCreateSerializer,
     AgencyUpdateLogoSerializer,
     AuditLogReadSerializer,
     CustomTokenObtainPairSerializer,

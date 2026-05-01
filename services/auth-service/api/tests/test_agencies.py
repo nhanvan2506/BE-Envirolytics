@@ -1,84 +1,24 @@
-import json
-import os
-from datetime import timedelta
 from io import BytesIO
-from uuid import uuid4
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.core.management import call_command
-from django.core.management.base import SystemCheckError
-from django.db import ProgrammingError
-from django.test import Client, TestCase, override_settings
-from django.test.utils import isolate_apps
+from django.test import TestCase
 from django.urls import resolve, reverse
-from django.utils import timezone
 from PIL import Image
-from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
-from rest_framework_simplejwt.tokens import AccessToken
 
 from api.models import (
     Agency,
-    AgencyMembership,
-    AgencyReport,
     AuditLog,
-    AuthAnalyticsSnapshot,
     User,
-    UserSession,
-    VerifyToken,
-)
-from api.security import should_enforce_csrf
-from api.token_utils import create_email_verify_token, create_password_reset_token
-from shared.kafka_config import (
-    get_kafka_audit_hmac_secret,
-    get_kafka_bootstrap_servers,
-    sign_kafka_audit_payload,
-    validate_kafka_audit_hmac_configuration,
 )
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyReportCreateView,
-    AgencyReportPreviewView,
     AgencyRetrieveView,
     AgencyVerifyView,
-    AuditLogListView,
     UserAvatarUploadView,
-    UserListCreateView,
-    UserProfileUpdateView,
-    get_user_name,
-    UserRetrieveUpdateDestroyView,
 )
-from api.monitoring import (
-    ANALYTICS_SNAPSHOT_KEY,
-    ANALYTICS_SNAPSHOT_WINDOW,
-    AdminCentralizedLogsView,
-    AdminDashboardSummaryView,
-    AdminLogsSummaryView,
-    AdminSecuritySummaryView,
-    FeedbackModerationSummaryView,
-    PipelineMonitoringSummaryView,
-    ServiceManagementSummaryView,
-    ServiceRateLimitView,
-    ServiceStatusView,
-    UserAdministrationSummaryView,
-    _build_admin_response_envelope,
-    _build_forwarded_auth_headers,
-    build_admin_centralized_logs_payload,
-    build_admin_dashboard_summary,
-    build_admin_logs_summary,
-    build_admin_security_summary,
-    build_auth_dashboard_analytics_summary,
-    build_feedback_moderation_summary,
-    build_pipeline_monitoring_summary,
-    build_system_service_management_summary,
-    build_user_administration_summary,
-    refresh_auth_analytics_snapshot,
-)
-from api.audit import hash_audit_identifier
-from api.monitoring.utils import _validate_internal_url
 
 
 def build_png_bytes(width=1, height=1):
@@ -131,19 +71,17 @@ class AgencyModelAndViewTests(TestCase):
         force_authenticate(request, user=user or self.admin_user)
         return request
 
-    def test_agency_save_normalizes_email_domain_and_report_recipient(self):
+    def test_agency_save_normalizes_email_and_domain(self):
         agency = Agency.objects.create(
             name="Environmental Response Unit",
             email="CONTACT@ERU.GOV.VN ",
             domain="ERU.GOV.VN ",
             location="Da Nang",
             contact_information={"phone": "0123456789"},
-            report_recipient_email="REPORTS@ERU.GOV.VN ",
         )
 
         self.assertEqual(agency.email, "contact@eru.gov.vn")
         self.assertEqual(agency.domain, "eru.gov.vn")
-        self.assertEqual(agency.report_recipient_email, "reports@eru.gov.vn")
         self.assertEqual(str(agency), "Environmental Response Unit")
 
     def test_admin_can_register_agency(self):
@@ -156,8 +94,6 @@ class AgencyModelAndViewTests(TestCase):
                 "phone": "0241234567",
                 "contact_person": "Operations Desk",
             },
-            "report_recipient_email": "reports@nwa.gov.vn",
-            "accepts_situational_reports": True,
         }
         request = self._authenticate(
             self.factory.post("/api/auth/agencies/", payload, format="json")
@@ -212,8 +148,6 @@ class AgencyModelAndViewTests(TestCase):
             "contact_information": {
                 "phone": "0901234567",
             },
-            "report_recipient_email": "reports@local-response.gov.vn",
-            "accepts_situational_reports": True,
         }
         request = self._authenticate(
             self.factory.post("/api/auth/agencies/", payload, format="json"),
@@ -226,6 +160,23 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(response.data["email"], payload["email"])
         self.assertIsNone(response.data["logo_url"])
         self.assertTrue(Agency.objects.filter(name=payload["name"]).exists())
+
+    def test_civilian_cannot_register_agency(self):
+        payload = {
+            "name": "Civilian Created Agency",
+            "email": "civilian-created@example.gov.vn",
+            "domain": "civilian-created.gov.vn",
+            "location": "Da Nang",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/agencies/", payload, format="json"),
+            user=self.civilian_user,
+        )
+
+        response = AgencyListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Agency.objects.filter(name=payload["name"]).exists())
 
     @patch("api.serializers.boto3.client")
     def test_admin_can_upload_agency_logo(self, mock_boto_client):
@@ -268,17 +219,12 @@ class AgencyModelAndViewTests(TestCase):
         )
 
     @patch("api.serializers.boto3.client")
-    def test_local_government_with_verified_membership_can_upload_agency_logo(self, mock_boto_client):
+    def test_local_government_can_upload_agency_logo(self, mock_boto_client):
         agency = Agency.objects.create(
-            name="Membership Logo Agency",
-            email="logo@membership-logo.gov.vn",
-            domain="membership-logo.gov.vn",
+            name="Local Government Logo Agency",
+            email="logo@local-government-logo.gov.vn",
+            domain="local-government-logo.gov.vn",
             location="Hue",
-        )
-        AgencyMembership.objects.create(
-            user=self.directory_user,
-            agency=agency,
-            is_verified=True,
         )
         logo = SimpleUploadedFile(
             "agency-logo.png",
@@ -302,7 +248,7 @@ class AgencyModelAndViewTests(TestCase):
         mock_boto_client.return_value.upload_fileobj.assert_called_once()
 
     @patch("api.serializers.boto3.client")
-    def test_local_government_matching_domain_without_membership_cannot_upload_logo(self, mock_boto_client):
+    def test_civilian_matching_domain_cannot_upload_logo(self, mock_boto_client):
         agency = Agency.objects.create(
             name="Domain Match Logo Agency",
             email="logo@example.com",
@@ -317,7 +263,7 @@ class AgencyModelAndViewTests(TestCase):
             last_name="Logo",
             phone="0123456713",
             region_id=2,
-            role=User.Role.LOCAL_GOV,
+            role=User.Role.CIVILIAN,
             status=User.Status.ACTIVE,
         )
         logo = SimpleUploadedFile(
@@ -340,7 +286,7 @@ class AgencyModelAndViewTests(TestCase):
         mock_boto_client.assert_not_called()
 
     @patch("api.serializers.boto3.client")
-    def test_local_government_cannot_upload_other_agency_logo(self, mock_boto_client):
+    def test_civilian_cannot_upload_agency_logo(self, mock_boto_client):
         agency = Agency.objects.create(
             name="Other Logo Agency",
             email="logo@other-logo.gov.vn",
@@ -358,7 +304,7 @@ class AgencyModelAndViewTests(TestCase):
                 {"logo": logo},
                 format="multipart",
             ),
-            user=self.directory_user,
+            user=self.civilian_user,
         )
 
         response = AgencyLogoUploadView.as_view()(request, id=agency.id)
@@ -513,7 +459,7 @@ class AgencyModelAndViewTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
-    def test_civilian_can_list_verified_active_agencies_but_detail_is_forbidden(self):
+    def test_civilian_cannot_list_or_retrieve_agencies(self):
         active_agency = Agency.objects.create(
             name="Civilian Visible Agency",
             email="civilian-visible@example.gov.vn",
@@ -533,11 +479,10 @@ class AgencyModelAndViewTests(TestCase):
         )
         detail_response = AgencyRetrieveView.as_view()(detail_request, id=active_agency.id)
 
-        self.assertEqual(list_response.status_code, 200)
-        self.assertIn(str(active_agency.id), {str(agency["id"]) for agency in list_response.data})
+        self.assertEqual(list_response.status_code, 403)
         self.assertEqual(detail_response.status_code, 403)
 
-    def test_directory_user_can_list_and_retrieve_verified_active_agencies_only(self):
+    def test_directory_user_can_list_and_retrieve_all_agencies(self):
         active_agency = Agency.objects.create(
             name="Active Agency",
             email="active@example.gov.vn",
@@ -569,8 +514,8 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(list_response.status_code, 200)
         returned_ids = {str(agency["id"]) for agency in list_response.data}
         self.assertIn(str(active_agency.id), returned_ids)
-        self.assertNotIn(str(unverified_agency.id), returned_ids)
-        self.assertNotIn(str(inactive_agency.id), returned_ids)
+        self.assertIn(str(unverified_agency.id), returned_ids)
+        self.assertIn(str(inactive_agency.id), returned_ids)
 
         retrieve_request = self._authenticate(
             self.factory.get(f"/api/auth/agencies/{active_agency.id}/"),
@@ -581,6 +526,7 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(retrieve_response.status_code, 200)
         self.assertEqual(retrieve_response.data["domain"], active_agency.domain)
         self.assertTrue(retrieve_response.data["is_verified"])
+        self.assertEqual(retrieve_response.data["email"], active_agency.email)
 
     def test_admin_can_list_all_agencies_including_unverified_and_inactive(self):
         verified_active_agency = Agency.objects.create(
@@ -673,8 +619,8 @@ class AgencyModelAndViewTests(TestCase):
             ).exists()
         )
 
-    def test_public_can_list_verified_active_agencies_only(self):
-        active_agency = Agency.objects.create(
+    def test_public_cannot_list_agencies(self):
+        Agency.objects.create(
             name="Public Active Agency",
             email="public-active@example.gov.vn",
             domain="public-active.gov.vn",
@@ -692,218 +638,7 @@ class AgencyModelAndViewTests(TestCase):
         request = self.factory.get("/api/auth/agencies/")
         response = AgencyListCreateView.as_view()(request)
 
-        self.assertEqual(response.status_code, 200)
-        returned_ids = {str(agency["id"]) for agency in response.data}
-        self.assertEqual(returned_ids, {str(active_agency.id)})
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_directory_user_cannot_submit_agency_report_without_agency_associations(self, _):
-        payload = {
-            "format": "Excel",
-            "scenario": "Flood risk update",
-            "action_plan": "Deploy pumps and issue public notice.",
-            "forecast_data": {
-                "risk_level": "high",
-                "water_level_m": 2.4,
-            },
-            "author": {
-                "name": "Can Tho monitoring desk",
-                "email": "monitoring@cantho.gov.vn",
-            },
-        }
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
-            user=self.directory_user,
-        )
-
-        response = AgencyReportCreateView.as_view()(request)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("At least one agency is required for non-admin reports.", str(response.data))
-        self.assertEqual(AgencyReport.objects.count(), 0)
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_local_government_cannot_submit_report_for_other_agency(self, _):
-        other_agency = Agency.objects.create(
-            name="Out Of Scope Agency",
-            email="reports@out-of-scope.gov.vn",
-            domain="out-of-scope.gov.vn",
-            location="Can Tho",
-            is_verified=True,
-            accepts_situational_reports=True,
-        )
-        payload = {
-            "agency": str(other_agency.id),
-            "format": "PDF",
-            "scenario": "Out of scope test",
-            "action_plan": "Do not create this report.",
-        }
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
-            user=self.directory_user,
-        )
-
-        response = AgencyReportCreateView.as_view()(request)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("You do not have permission to report for this agency.", str(response.data))
-        self.assertEqual(AgencyReport.objects.count(), 0)
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_local_government_with_verified_membership_can_submit_agency_report(self, _):
-        agency = Agency.objects.create(
-            name="Membership Report Agency",
-            email="reports@membership-report.gov.vn",
-            domain="membership-report.gov.vn",
-            location="Can Tho",
-            is_verified=True,
-            accepts_situational_reports=True,
-        )
-        AgencyMembership.objects.create(
-            user=self.directory_user,
-            agency=agency,
-            is_verified=True,
-        )
-        payload = {
-            "agency": str(agency.id),
-            "format": "PDF",
-            "scenario": "Verified membership report",
-            "action_plan": "Create this report.",
-        }
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
-            user=self.directory_user,
-        )
-
-        response = AgencyReportCreateView.as_view()(request)
-
-        self.assertEqual(response.status_code, 201)
-        created_report = AgencyReport.objects.get(id=response.data["id"])
-        self.assertEqual(created_report.agency_id, agency.id)
-        self.assertEqual(created_report.reporter_id, self.directory_user.id)
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_admin_can_submit_agency_report_without_membership(self, _):
-        agency = Agency.objects.create(
-            name="Admin Report Agency",
-            email="reports@admin-report.gov.vn",
-            domain="admin-report.gov.vn",
-            location="Can Tho",
-            is_verified=True,
-            accepts_situational_reports=True,
-        )
-        payload = {
-            "agency": str(agency.id),
-            "format": "PDF",
-            "scenario": "Admin report",
-            "action_plan": "Create this admin report.",
-        }
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
-            user=self.admin_user,
-        )
-
-        response = AgencyReportCreateView.as_view()(request)
-
-        self.assertEqual(response.status_code, 201)
-        created_report = AgencyReport.objects.get(id=response.data["id"])
-        self.assertEqual(created_report.agency_id, agency.id)
-        self.assertEqual(created_report.reporter_id, self.admin_user.id)
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_report_create_returns_service_unavailable_when_schema_missing(self, _):
-        primary_agency = Agency.objects.create(
-            name="Migration Gap Agency",
-            email="migration-gap@example.gov.vn",
-            domain="example.com",
-            location="Can Tho",
-            is_verified=True,
-            accepts_situational_reports=True,
-        )
-        AgencyMembership.objects.create(
-            user=self.directory_user,
-            agency=primary_agency,
-            is_verified=True,
-        )
-        payload = {
-            "agency": str(primary_agency.id),
-            "format": "PDF",
-            "scenario": "Schema mismatch test",
-            "action_plan": "Prompt operator to apply migrations.",
-        }
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/", payload, format="json"),
-            user=self.directory_user,
-        )
-
-        with patch(
-            "api.views.AgencyReportCreateSerializer.save",
-            side_effect=ProgrammingError(
-                'column "format" of relation "api_agencyreport" does not exist'
-            ),
-        ):
-            response = AgencyReportCreateView.as_view()(request)
-
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(
-            response.data["detail"],
-            "Agency report schema is out of date. Run auth-service migrations and retry.",
-        )
-        self.assertEqual(AgencyReport.objects.count(), 0)
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_report_preview_requires_agency_for_non_admin(self, _):
-        payload = {
-            "format": "Excel",
-            "scenario": "Storm surge response",
-            "action_plan": "Prepare shelters and coordinate logistics.",
-            "forecast_data": {
-                "wind_speed_kmh": 80,
-                "rainfall_mm": 120,
-            },
-            "author": {
-                "name": "Soc Trang forecasting team",
-                "email": "forecasting@soctrang.gov.vn",
-            },
-        }
-
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/preview/", payload, format="json"),
-            user=self.directory_user,
-        )
-
-        response = AgencyReportPreviewView.as_view()(request)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(AgencyReport.objects.count(), 0)
-        self.assertIn("At least one agency is required for non-admin reports.", str(response.data))
-
-    @patch("api.views.should_enforce_csrf", return_value=False)
-    def test_admin_report_preview_returns_pdf_text_blocks_without_agency(self, _):
-        payload = {
-            "format": "PDF",
-            "scenario": "Coastal erosion monitoring",
-            "action_plan": "Inspect barriers and notify coastal teams.",
-            "forecast_data": {
-                "erosion_index": "moderate",
-            },
-        }
-
-        request = self._authenticate(
-            self.factory.post("/api/auth/agencies/report/preview/", payload, format="json"),
-            user=self.admin_user,
-        )
-
-        response = AgencyReportPreviewView.as_view()(request)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["format"], AgencyReport.ReportFormat.PDF)
-        self.assertEqual(response.data["preview"]["kind"], "document")
-        self.assertEqual(response.data["preview"]["mime_type"], "application/pdf")
-        self.assertEqual(response.data["preview"]["blocks"][0]["text"], payload["scenario"])
-        self.assertEqual(response.data["report"]["location"], "")
-        self.assertEqual(response.data["preview"]["metadata"]["agency_count"], 0)
-        self.assertEqual(response.data["preview"]["blocks"][5]["items"], [])
+        self.assertEqual(response.status_code, 403)
 
     def test_agency_urls_resolve(self):
         agency = Agency.objects.create(
@@ -924,14 +659,6 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(
             resolve(reverse("agency-logo-upload", kwargs={"id": agency.id})).func.view_class,
             AgencyLogoUploadView,
-        )
-        self.assertEqual(
-            resolve(reverse("agency-report-preview")).func.view_class,
-            AgencyReportPreviewView,
-        )
-        self.assertEqual(
-            resolve(reverse("agency-report-create")).func.view_class,
-            AgencyReportCreateView,
         )
         self.assertEqual(
             resolve(reverse("agency-detail", kwargs={"id": agency.id})).func.view_class,

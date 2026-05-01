@@ -45,6 +45,11 @@ urlpatterns = [
         campaign_views.CampaignRetrieveUpdateDestroyView.as_view(),
         name="campaign-detail",
     ),
+    path(
+        "<uuid:pk>/status/<str:target_status>/",
+        campaign_views.CampaignStatusTransitionView.as_view(),
+        name="campaign-status-transition",
+    ),
     # ============================================================
     # ACTIVITY ENDPOINTS (nested under campaigns)
     # ============================================================
@@ -68,6 +73,11 @@ urlpatterns = [
         "<uuid:pk>/activity/<uuid:activity_pk>/",
         activity_views.CampaignActivityDetailView.as_view(),
         name="campaign-activity-detail",
+    ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/status/<str:target_status>/",
+        activity_views.ActivityStatusTransitionView.as_view(),
+        name="activity-status-transition",
     ),
     # ============================================================
     # PARTICIPATION ENDPOINTS (nested under activities)
@@ -112,6 +122,11 @@ urlpatterns = [
         participation_views.ActivityParticipantDetailView.as_view(),
         name="activity-participant-detail",
     ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/<str:target_status>/",
+        participation_views.ActivityParticipantApprovalView.as_view(),
+        name="activity-participant-approval",
+    ),
     # ============================================================
     # ATTACHMENT ENDPOINTS
     # ============================================================
@@ -136,6 +151,13 @@ urlpatterns = [
         "attachments/<uuid:id>/",
         attachment_views.AttachmentDetailView.as_view(),
         name="attachment-detail",
+    ),
+    # Get authorized attachment download URL
+    # GET /api/campaign/attachments/<uuid>/download/
+    path(
+        "attachments/<uuid:id>/download/",
+        attachment_views.AttachmentDownloadView.as_view(),
+        name="attachment-download",
     ),
     # Soft-delete an attachment
     # DELETE or PATCH /api/campaign/attachments/<uuid>/delete/

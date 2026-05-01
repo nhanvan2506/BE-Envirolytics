@@ -232,6 +232,7 @@ services:
         container_name: campaign-migrate
         restart: 'no'
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
@@ -240,11 +241,13 @@ services:
             DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
-            MINIO_BUCKET_NAME: campaign
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            CAMPAIGN_MINIO_SECRET_KEY: ${CAMPAIGN_MINIO_SECRET_KEY:?Set CAMPAIGN_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_CAMPAIGN: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_CAMPAIGN:-campaign}
         volumes:
             - ./services/campaign-service:/app
             - ./shared:/app/shared
@@ -567,6 +570,7 @@ services:
         container_name: campaign-service
         restart: on-failure
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             APP_PORT: 8001
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
@@ -577,11 +581,13 @@ services:
             DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
-            MINIO_BUCKET_NAME: campaign
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            CAMPAIGN_MINIO_SECRET_KEY: ${CAMPAIGN_MINIO_SECRET_KEY:?Set CAMPAIGN_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_CAMPAIGN: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_CAMPAIGN:-campaign}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
@@ -965,6 +971,13 @@ services:
             /usr/bin/mc admin policy create myminio auth-iam-upload /tmp/auth-iam-policy.json || true;
             /usr/bin/mc admin user add myminio ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose} ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose} || true;
             /usr/bin/mc admin policy attach myminio auth-iam-upload --user ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose};
+
+            cat > /tmp/campaign-policy.json <<EOF
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::campaign/*"]}]}
+            EOF
+            /usr/bin/mc admin policy create myminio campaign-upload /tmp/campaign-policy.json || true;
+            /usr/bin/mc admin user add myminio ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}} ${CAMPAIGN_MINIO_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?Set CAMPAIGN_MINIO_SECRET_KEY or MINIO_ROOT_PASSWORD in local shell or env file before running compose}} || true;
+            /usr/bin/mc admin policy attach myminio campaign-upload --user ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}};
 
             /usr/bin/mc anonymous set download myminio/iam;
             /usr/bin/mc anonymous set download myminio/campaign;

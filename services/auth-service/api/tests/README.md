@@ -10,7 +10,7 @@ This package contains the Django tests for the auth service. The suite was split
 | `test_auth_tokens.py`        | Registration activation, activation resend, password reset, token expiry/reuse/lockout, JWT PII exclusion in login flow.                              |
 | `test_auth_validation.py`    | Public registration validation, profile update validation, admin edit validation, generic login error handling.                                       |
 | `test_users.py`              | Admin user create/update/delete flows, frontend role/status aliases, soft delete visibility, user name metadata privacy, audit log filter validation. |
-| `test_agencies.py`           | Agency model normalization, agency create/list/detail/verify permissions, logo/avatar upload validation, report create/preview authorization.         |
+| `test_agencies.py`           | Agency contact directory normalization, create/list/detail/verify permissions, and logo/avatar upload validation.                                    |
 | `test_jwt_claims.py`         | Serializer-level JWT claim reduction and profile endpoint PII availability.                                                                           |
 | `test_security.py`           | CSRF bypass helpers, monitoring token settings, Kafka audit HMAC signing/verification, Kafka config precedence, production system checks.             |
 | `test_monitoring.py`         | Auth analytics snapshots, admin dashboard envelopes, service summary contracts, centralized logs, pipeline/service management summaries.              |

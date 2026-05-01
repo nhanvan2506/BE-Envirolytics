@@ -14,7 +14,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from ..models import Agency, AgencyReport, AuditLog, User, VerifyToken
+from ..models import Agency, AuditLog, User, VerifyToken
 # ============================================================================
 # MinIO S3 Configuration
 # ============================================================================
@@ -37,10 +37,10 @@ AGENCY_LOGO_ALLOWED_EXTENSIONS = {
 AGENCY_LOGO_MAX_SIZE_BYTES = 2 * 1024 * 1024
 AVATAR_ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff"}
 AVATAR_MAX_SIZE_BYTES = getattr(settings, "AVATAR_MAX_SIZE_BYTES", 2 * 1024 * 1024)
-AGENCY_REPORT_JSON_MAX_BYTES = getattr(settings, "AGENCY_REPORT_JSON_MAX_BYTES", 16384)
-AGENCY_REPORT_JSON_MAX_DEPTH = getattr(settings, "AGENCY_REPORT_JSON_MAX_DEPTH", 6)
-AGENCY_REPORT_JSON_MAX_KEYS = getattr(settings, "AGENCY_REPORT_JSON_MAX_KEYS", 80)
-AGENCY_REPORT_JSON_MAX_ARRAY_LENGTH = getattr(settings, "AGENCY_REPORT_JSON_MAX_ARRAY_LENGTH", 100)
+AGENCY_CONTACT_JSON_MAX_BYTES = getattr(settings, "AGENCY_CONTACT_JSON_MAX_BYTES", 4096)
+AGENCY_CONTACT_JSON_MAX_DEPTH = getattr(settings, "AGENCY_CONTACT_JSON_MAX_DEPTH", 3)
+AGENCY_CONTACT_JSON_MAX_KEYS = getattr(settings, "AGENCY_CONTACT_JSON_MAX_KEYS", 20)
+AGENCY_CONTACT_JSON_MAX_ARRAY_LENGTH = getattr(settings, "AGENCY_CONTACT_JSON_MAX_ARRAY_LENGTH", 20)
 AGENCY_CONTACT_ALLOWED_KEYS = {"phone", "phoneNumber", "phone_number", "email", "address", "website", "contact_person"}
 
 USERNAME_FORMAT_ERROR = (
@@ -375,18 +375,18 @@ def validate_bounded_json_payload(value, field_name, *, allowed_keys=None):
         raise serializers.ValidationError(f"{field_name} must be a JSON object or array.")
 
     encoded = json.dumps(value, default=str, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > AGENCY_REPORT_JSON_MAX_BYTES:
+    if len(encoded) > AGENCY_CONTACT_JSON_MAX_BYTES:
         raise serializers.ValidationError(f"{field_name} is too large.")
 
     total_keys = 0
 
     def visit(item, depth):
         nonlocal total_keys
-        if depth > AGENCY_REPORT_JSON_MAX_DEPTH:
+        if depth > AGENCY_CONTACT_JSON_MAX_DEPTH:
             raise serializers.ValidationError(f"{field_name} nesting is too deep.")
         if isinstance(item, dict):
             total_keys += len(item)
-            if total_keys > AGENCY_REPORT_JSON_MAX_KEYS:
+            if total_keys > AGENCY_CONTACT_JSON_MAX_KEYS:
                 raise serializers.ValidationError(f"{field_name} has too many keys.")
             if allowed_keys is not None:
                 unknown_keys = set(item) - allowed_keys
@@ -395,7 +395,7 @@ def validate_bounded_json_payload(value, field_name, *, allowed_keys=None):
             for nested in item.values():
                 visit(nested, depth + 1)
         elif isinstance(item, list):
-            if len(item) > AGENCY_REPORT_JSON_MAX_ARRAY_LENGTH:
+            if len(item) > AGENCY_CONTACT_JSON_MAX_ARRAY_LENGTH:
                 raise serializers.ValidationError(f"{field_name} array is too long.")
             for nested in item:
                 visit(nested, depth + 1)

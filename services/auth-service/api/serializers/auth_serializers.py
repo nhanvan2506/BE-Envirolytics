@@ -11,7 +11,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from ..models import Agency, AgencyReport, AuditLog, User, VerifyToken
+from ..models import Agency, AuditLog, User, VerifyToken
 from .common_validators import *
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
