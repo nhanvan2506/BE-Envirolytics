@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -74,14 +75,56 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "feedback_upload": env("FEEDBACK_UPLOAD_THROTTLE_RATE", default="10/min"),
+        "feedback_write": env("FEEDBACK_WRITE_THROTTLE_RATE", default="60/min"),
+    },
 }
+
+EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=False)
+EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=False)
+EXPOSE_PROMETHEUS_METRICS = env.bool("EXPOSE_PROMETHEUS_METRICS", default=DEBUG)
+FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED = env.bool(
+    "FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED",
+    default=False,
+)
+FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES = env.int(
+    "FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES",
+    default=5 * 1024 * 1024,
+)
+FEEDBACK_ATTACHMENT_ALLOWED_EXTENSIONS = env.list(
+    "FEEDBACK_ATTACHMENT_ALLOWED_EXTENSIONS",
+    default=[".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt", ".csv"],
+)
+FEEDBACK_ATTACHMENT_ALLOWED_MIME_TYPES = env.list(
+    "FEEDBACK_ATTACHMENT_ALLOWED_MIME_TYPES",
+    default=[
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+    ],
+)
+FEEDBACK_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS = env.int(
+    "FEEDBACK_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS",
+    default=300,
+)
+TRUSTED_PROXY_CIDRS = env.list(
+    "TRUSTED_PROXY_CIDRS",
+    default=["127.0.0.1/32", "::1/128", "172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16"],
+)
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Feedback Service API",
     "DESCRIPTION": "Feedback Service API for managing feedbacks and feedback-related operations",
     "VERSION": "1.0.0",
-    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
-    "SERVE_AUTHENTICATION": None,
+    "SERVE_INCLUDE_SCHEMA": EXPOSE_API_SCHEMA,
+    "SERVE_PERMISSIONS": ["api.permissions.IsAdmin"],
     "SCHEMA_PATH_PREFIX": "/api/",
     "SERVERS": [
         {
@@ -129,6 +172,38 @@ SPECTACULAR_SETTINGS = {
     "REMOVE_REGEX_PATTERN": r"^/api/(?:schema|redoc|swagger)",
 }
 
+ASYMMETRIC_JWT_ALGORITHMS = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+JWT_ALGORITHM = env("JWT_ALGORITHM", default="RS256")
+JWT_PUBLIC_KEY = env("JWT_PUBLIC_KEY", default="")
+
+
+def require_non_empty_env(name):
+    try:
+        value = env(name)
+    except ImproperlyConfigured as exc:
+        raise ImproperlyConfigured(
+            f"{name} is required for feedback-service runtime configuration."
+        ) from exc
+    if not str(value).strip():
+        raise ImproperlyConfigured(
+            f"{name} must not be empty for feedback-service runtime configuration."
+        )
+    return value
+
+
+def validate_jwt_configuration(algorithm, verifying_key):
+    if algorithm not in ASYMMETRIC_JWT_ALGORITHMS:
+        raise ImproperlyConfigured(
+            "feedback-service only accepts asymmetric JWT algorithms for local token verification."
+        )
+    if not verifying_key:
+        raise ImproperlyConfigured(
+            "JWT_PUBLIC_KEY is required for feedback-service JWT verification."
+        )
+
+
+validate_jwt_configuration(JWT_ALGORITHM, JWT_PUBLIC_KEY)
+
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(
         minutes=env.int("JWT_ACCESS_TOKEN_LIFETIME", default=15)
@@ -139,9 +214,9 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": env("JWT_ALGORITHM", default="RS256"),
+    "ALGORITHM": JWT_ALGORITHM,
     "SIGNING_KEY": "",
-    "VERIFYING_KEY": env("JWT_PUBLIC_KEY"),
+    "VERIFYING_KEY": JWT_PUBLIC_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -228,9 +303,12 @@ MINIO_ENDPOINT_INTERNAL = env("MINIO_ENDPOINT_INTERNAL", default="http://minio:9
 MINIO_ENDPOINT_EXTERNAL = env(
     "MINIO_ENDPOINT_EXTERNAL", default="http://localhost:9000"
 )
-MINIO_ROOT_USER = env("AWS_ACCESS_KEY_ID", default="")
-MINIO_ROOT_PASSWORD = env("AWS_SECRET_ACCESS_KEY", default="")
-MINIO_BUCKET_FEEDBACK = env("MINIO_BUCKET_NAME", default="feedback")
+MINIO_ACCESS_KEY = require_non_empty_env("FEEDBACK_MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = require_non_empty_env("FEEDBACK_MINIO_SECRET_KEY")
+MINIO_BUCKET_FEEDBACK = env(
+    "MINIO_BUCKET_FEEDBACK",
+    default=env("MINIO_BUCKET_NAME", default="feedback"),
+)
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)

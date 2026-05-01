@@ -303,11 +303,13 @@ services:
             DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
-            MINIO_BUCKET_NAME: feedback
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            FEEDBACK_MINIO_SECRET_KEY: ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_FEEDBACK: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_FEEDBACK:-feedback}
         volumes:
             - ./services/feedback-service:/app
             - ./shared:/app/shared
@@ -771,11 +773,13 @@ services:
             DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
-            MINIO_BUCKET_NAME: feedback
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            FEEDBACK_MINIO_SECRET_KEY: ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_FEEDBACK: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_FEEDBACK:-feedback}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
@@ -978,6 +982,13 @@ services:
             /usr/bin/mc admin policy create myminio campaign-upload /tmp/campaign-policy.json || true;
             /usr/bin/mc admin user add myminio ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}} ${CAMPAIGN_MINIO_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?Set CAMPAIGN_MINIO_SECRET_KEY or MINIO_ROOT_PASSWORD in local shell or env file before running compose}} || true;
             /usr/bin/mc admin policy attach myminio campaign-upload --user ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}};
+
+            cat > /tmp/feedback-policy.json <<EOF
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::feedback/*"]}]}
+            EOF
+            /usr/bin/mc admin policy create myminio feedback-upload /tmp/feedback-policy.json || true;
+            /usr/bin/mc admin user add myminio ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose} ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose} || true;
+            /usr/bin/mc admin policy attach myminio feedback-upload --user ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose};
 
             /usr/bin/mc anonymous set download myminio/iam;
             /usr/bin/mc anonymous set download myminio/campaign;

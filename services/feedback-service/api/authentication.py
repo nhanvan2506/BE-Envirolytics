@@ -1,7 +1,13 @@
+import logging
 from dataclasses import dataclass
 
+from django.conf import settings
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from .security import enforce_csrf
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -32,21 +38,28 @@ class JwtUser:
 class MicroserviceJWTAuthentication(JWTAuthentication):
     """
     JWT authentication for microservices.
-    Supports both Authorization header and HttpOnly cookie fallback.
-    Builds a lightweight user object from JWT claims (user_id, username, role).
+    Authorization headers are preferred. Cookie fallback is disabled by default,
+    and unsafe cookie-authenticated requests must pass CSRF validation when enabled.
     """
 
     def authenticate(self, request):
         try:
             header = self.get_header(request)
 
+            token_from_cookie = False
             if header is not None:
                 raw_token = self.get_raw_token(header)
-            else:
+            elif getattr(settings, "FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED", False):
                 raw_token = request.COOKIES.get("access_token")
+                token_from_cookie = raw_token is not None
+            else:
+                raw_token = None
 
             if raw_token is None:
                 return None
+
+            if token_from_cookie and request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
+                enforce_csrf(request)
 
             validated_token = self.get_validated_token(raw_token)
 
@@ -64,9 +77,9 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
         except AuthenticationFailed:
             # Re-raise authentication errors as-is so DRF returns proper 401 responses.
             raise
-        except Exception as e:
-            # Convert unexpected errors to a consistent AuthenticationFailed error.
-            raise AuthenticationFailed(f"Token validation failed: {str(e)}")
+        except Exception:
+            logger.exception("Unexpected feedback-service JWT validation failure.")
+            raise AuthenticationFailed("Token validation failed.")
 
 
 # class MicroserviceJWTAuthentication(JWTAuthentication):
