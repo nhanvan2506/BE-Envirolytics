@@ -14,7 +14,9 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+from django.conf import settings
 from django.urls import include, path
+from api.permissions import IsAdmin
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -23,9 +25,33 @@ from drf_spectacular.views import (
 
 
 urlpatterns = [
-    path('', include('django_prometheus.urls')),
     path('api/weather/', include('api.urls')),
-    path('api/weather/schema/', SpectacularAPIView.as_view(), name='schema'),
-    path('api/weather/schema/swagger-ui/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
-    path('api/weather/schema/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
 ]
+
+if settings.EXPOSE_PROMETHEUS_METRICS:
+    urlpatterns.insert(0, path('', include('django_prometheus.urls')))
+
+if settings.EXPOSE_API_SCHEMA:
+    urlpatterns.append(
+        path(
+            'api/weather/schema/',
+            SpectacularAPIView.as_view(permission_classes=[IsAdmin]),
+            name='schema',
+        )
+    )
+
+if settings.EXPOSE_API_DOCS:
+    urlpatterns.extend(
+        [
+            path(
+                'api/weather/schema/swagger-ui/',
+                SpectacularSwaggerView.as_view(url_name='schema', permission_classes=[IsAdmin]),
+                name='swagger-ui',
+            ),
+            path(
+                'api/weather/schema/redoc/',
+                SpectacularRedocView.as_view(url_name='schema', permission_classes=[IsAdmin]),
+                name='redoc',
+            ),
+        ]
+    )

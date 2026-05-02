@@ -75,7 +75,18 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "weather_ingest": env("WEATHER_INGEST_THROTTLE_RATE", default="120/min"),
+        "weather_write": env("WEATHER_WRITE_THROTTLE_RATE", default="60/min"),
+    },
 }
+
+EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=False)
+EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=False)
+EXPOSE_PROMETHEUS_METRICS = env.bool("EXPOSE_PROMETHEUS_METRICS", default=DEBUG)
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Weather Service API",
@@ -247,6 +258,29 @@ MINIO_BUCKET_WEATHER = env(
 
 # API key for NiFi / machine-to-machine ingestion
 WEATHER_INGEST_API_KEY = env("WEATHER_INGEST_API_KEY", default="")
+WEATHER_INGEST_SOURCE_URL_ALLOWED_HOSTS = env.list(
+    "WEATHER_INGEST_SOURCE_URL_ALLOWED_HOSTS",
+    default=[],
+)
+WEATHER_INGEST_SOURCE_URL_MAX_BYTES = env.int(
+    "WEATHER_INGEST_SOURCE_URL_MAX_BYTES",
+    default=1024 * 1024,
+)
+WEATHER_INGEST_SOURCE_URL_TIMEOUT_SECONDS = env.int(
+    "WEATHER_INGEST_SOURCE_URL_TIMEOUT_SECONDS",
+    default=10,
+)
+
+# Kafka ingestion configuration for NiFi-driven normalized weather payloads.
+KAFKA_BOOTSTRAP_SERVERS = env("KAFKA_BOOTSTRAP_SERVERS", default="kafka:9092")
+WEATHER_INGEST_KAFKA_TOPIC = env(
+    "WEATHER_INGEST_KAFKA_TOPIC",
+    default="weather.ingest.normalized",
+)
+WEATHER_INGEST_KAFKA_GROUP_ID = env(
+    "WEATHER_INGEST_KAFKA_GROUP_ID",
+    default="weather-ingestion-consumer",
+)
 
 # ============================================================================
 # LOGGING CONFIGURATION (OPTION 2: BALANCED - PRODUCTION OPTIMIZED)
@@ -330,6 +364,7 @@ CORS_ALLOW_HEADERS = [
     "dnt",
     "origin",
     "user-agent",
+    "x-api-key",
     "x-csrftoken",
     "x-requested-with",
 ]

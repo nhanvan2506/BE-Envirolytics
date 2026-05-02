@@ -18,18 +18,27 @@ Notes:
 - For network fetching it expects JSON array or object. If returned JSON is an object, it will try to find a top-level key with a list (e.g., "data").
 """
 
+import ipaddress
+import json
 import logging
+import socket
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import requests
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from .constants import WEATHER_TO_GSO
 from .models import Air, DataProvider, DataType, QualityFlag, Rainfall, Weather
 
 logger = logging.getLogger(__name__)
+
+MAX_INGEST_RECORDS = 1000
+MAX_ERRORS_RETURNED = 50
 
 
 class IngestionError(Exception):
@@ -77,6 +86,13 @@ def _parse_datetime(value: Any) -> timezone.datetime:
     return dt
 
 
+def _first_present(data: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in data and data[key] is not None:
+            return data[key]
+    return None
+
+
 def _to_decimal(value: Any, field_name: str) -> Decimal:
     if value is None:
         raise ValueError(f"{field_name} is required")
@@ -86,6 +102,31 @@ def _to_decimal(value: Any, field_name: str) -> Decimal:
         return Decimal(str(value))
     except (InvalidOperation, TypeError) as e:
         raise ValueError(f"Invalid decimal for {field_name}: {value!r}. Error: {e}")
+
+
+def _validate_common_values(values: Dict[str, Any]) -> None:
+    region_id = values.get("region_id")
+    if region_id is None:
+        raise ValueError("region_id is required")
+    if int(region_id) < 0:
+        raise ValueError("region_id must be a non-negative integer")
+
+    observed_at = values.get("observed_at")
+    if observed_at and observed_at > timezone.now() + timezone.timedelta(minutes=5):
+        raise ValueError("observed_at cannot be more than 5 minutes in the future")
+
+    lat = values.get("location_lat")
+    if lat is not None and not (Decimal("-90") <= lat <= Decimal("90")):
+        raise ValueError("location_lat must be between -90 and 90")
+
+    lon = values.get("location_lon")
+    if lon is not None and not (Decimal("-180") <= lon <= Decimal("180")):
+        raise ValueError("location_lon must be between -180 and 180")
+
+
+def _validate_non_negative(value: Any, field_name: str) -> None:
+    if value is not None and value < 0:
+        raise ValueError(f"{field_name} must be non-negative")
 
 
 def get_or_create_provider(
@@ -173,21 +214,16 @@ def parse_and_prepare_instance(
     - (None, error_message) on failure
     """
     try:
-        record_type = _normalize_type(
-            data.get("type") or data.get("data_type") or data.get("dtype")
-        )
+        record_type = _normalize_type(_first_present(data, "type", "data_type", "dtype"))
         observed_at = _parse_datetime(
-            data.get("observed_at")
-            or data.get("observed_at_unix")
-            or data.get("timestamp")
-            or data.get("time")
+            _first_present(data, "observed_at", "observed_at_unix", "timestamp", "time")
         )
         region_id = data.get("region_id")
         if region_id is None:
             external_id = data.get("id")
-            if external_id:
-                region_id = WEATHER_ID_TO_GSO.get(int(external_id))
-            else:
+            if external_id is not None:
+                region_id = WEATHER_TO_GSO.get(int(external_id))
+            if region_id is None:
                 raise ValueError("region_id is required")
 
         common_kwargs = {
@@ -195,36 +231,37 @@ def parse_and_prepare_instance(
             "observed_at": observed_at,
             "region_id": int(region_id),
             "provider": provider,
-            "quality": data.get("quality") or QualityFlag.QC_PASSED,
+            "quality": _first_present(data, "quality") or QualityFlag.QC_PASSED,
         }
-        # optional coordinates
-        lat = data.get("location_lat") or data.get("lat")
-        lon = data.get("location_lon") or data.get("lon") or data.get("lng")
+        lat = _first_present(data, "location_lat", "lat")
+        lon = _first_present(data, "location_lon", "lon", "lng")
         if lat is not None:
             common_kwargs["location_lat"] = _to_decimal(lat, "location_lat")
         if lon is not None:
             common_kwargs["location_lon"] = _to_decimal(lon, "location_lon")
+        _validate_common_values(common_kwargs)
 
         if record_type == DataType.WEATHER:
             temp_c = _to_decimal(
-                data.get("temp_c")
-                or data.get("temperature_c")
-                or data.get("temperature"),
+                _first_present(data, "temp_c", "temperature_c", "temperature"),
                 "temp_c",
             )
             humidity_pct = _to_decimal(
-                data.get("humidity_pct") or data.get("humidity"), "humidity_pct"
+                _first_present(data, "humidity_pct", "humidity"), "humidity_pct"
             )
+            if humidity_pct < 0 or humidity_pct > 100:
+                raise ValueError("humidity_pct must be between 0 and 100")
             wind_speed_mps = _to_decimal(
-                data.get("wind_speed_mps") or data.get("wind_speed"), "wind_speed_mps"
+                _first_present(data, "wind_speed_mps", "wind_speed"), "wind_speed_mps"
             )
+            _validate_non_negative(wind_speed_mps, "wind_speed_mps")
 
-            # Optional wind gust value (accept multiple possible keys)
-            wind_gust_val = (
-                data.get("wind_gust_mps")
-                or data.get("wind_gust")
-                or data.get("wind_gusts")
-                or data.get("gust")
+            wind_gust_val = _first_present(
+                data,
+                "wind_gust_mps",
+                "wind_gust",
+                "wind_gusts",
+                "gust",
             )
             wind_gust_mps = (
                 _to_decimal(wind_gust_val, "wind_gust_mps")
@@ -232,20 +269,26 @@ def parse_and_prepare_instance(
                 else None
             )
 
-            # Optional UV / UV index value (accept uvi, uv_index, uv)
-            uv_val = data.get("uv") or data.get("uv_index") or data.get("uvi")
+            _validate_non_negative(wind_gust_mps, "wind_gust_mps")
+
+            uv_val = _first_present(data, "uv", "uv_index", "uvi")
             uv_parsed = _to_decimal(uv_val, "uv") if uv_val is not None else None
+            _validate_non_negative(uv_parsed, "uv")
+
+            wind_dir_deg = (
+                Decimal(str(data["wind_dir_deg"]))
+                if data.get("wind_dir_deg") is not None
+                else None
+            )
+            if wind_dir_deg is not None and (wind_dir_deg < 0 or wind_dir_deg >= 360):
+                raise ValueError("wind_dir_deg must be in [0, 360)")
 
             instance = Weather(
                 temp_c=temp_c,
                 humidity_pct=humidity_pct,
                 wind_speed_mps=wind_speed_mps,
                 wind_gust_mps=wind_gust_mps,
-                wind_dir_deg=(
-                    Decimal(str(data["wind_dir_deg"]))
-                    if data.get("wind_dir_deg") is not None
-                    else None
-                ),
+                wind_dir_deg=wind_dir_deg,
                 uv=uv_parsed,
                 weather_code=data.get("weather_code") or data.get("wx_code"),
                 **common_kwargs,
@@ -257,23 +300,30 @@ def parse_and_prepare_instance(
             if aqi_val is None:
                 raise ValueError("aqi is required for AIR records")
             aqi = int(aqi_val)
-            pm2_5 = _to_decimal(data.get("pm2_5") or data.get("pm25"), "pm2_5")
+            if aqi < 0:
+                raise ValueError("aqi must be non-negative")
+            pm2_5 = _to_decimal(_first_present(data, "pm2_5", "pm25"), "pm2_5")
             pm10 = _to_decimal(data.get("pm10"), "pm10")
+            _validate_non_negative(pm2_5, "pm2_5")
+            _validate_non_negative(pm10, "pm10")
             instance = Air(aqi=aqi, pm2_5=pm2_5, pm10=pm10, **common_kwargs)
             return instance, None
 
         if record_type == DataType.RAINFALL:
             rainfall_mm = _to_decimal(
-                data.get("rainfall_mm") or data.get("rain"), "rainfall_mm"
+                _first_present(data, "rainfall_mm", "rain"), "rainfall_mm"
             )
+            _validate_non_negative(rainfall_mm, "rainfall_mm")
             intensity_mmph = None
             if data.get("intensity_mmph") is not None:
                 intensity_mmph = _to_decimal(
                     data.get("intensity_mmph"), "intensity_mmph"
                 )
+                _validate_non_negative(intensity_mmph, "intensity_mmph")
             acc_24h_mm = None
             if data.get("acc_24h_mm") is not None:
                 acc_24h_mm = _to_decimal(data.get("acc_24h_mm"), "acc_24h_mm")
+                _validate_non_negative(acc_24h_mm, "acc_24h_mm")
             instance = Rainfall(
                 rainfall_mm=rainfall_mm,
                 intensity_mmph=intensity_mmph,
@@ -285,8 +335,66 @@ def parse_and_prepare_instance(
         raise ValueError(f"Unsupported record type after normalization: {record_type}")
 
     except Exception as e:
-        logger.debug("parse_and_prepare_instance failed for data=%s : %s", data, e)
+        logger.debug("parse_and_prepare_instance failed: %s", e)
         return None, str(e)
+
+
+def _short_error(message: Any) -> str:
+    text = str(message)
+    return text if len(text) <= 200 else f"{text[:197]}..."
+
+
+def _record_error(errors: List[Dict[str, Any]], index: int | None, message: Any) -> None:
+    if len(errors) < MAX_ERRORS_RETURNED:
+        error: Dict[str, Any] = {"message": _short_error(message)}
+        if index is not None:
+            error["index"] = index
+        errors.append(error)
+
+
+def _instance_unique_key(instance: Any) -> tuple[int | None, Any, int]:
+    return (instance.provider_id, instance.observed_at, instance.region_id)
+
+
+def _existing_unique_keys(model, objects: List[Any]) -> set[tuple[int | None, Any, int]]:
+    if not objects:
+        return set()
+
+    provider_ids = {obj.provider_id for obj in objects if obj.provider_id is not None}
+    observed_values = {obj.observed_at for obj in objects}
+    region_ids = {obj.region_id for obj in objects}
+    queryset = model.objects.filter(
+        observed_at__in=observed_values,
+        region_id__in=region_ids,
+    )
+    if provider_ids:
+        queryset = queryset.filter(provider_id__in=provider_ids) | model.objects.filter(
+            provider__isnull=True,
+            observed_at__in=observed_values,
+            region_id__in=region_ids,
+        )
+    else:
+        queryset = queryset.filter(provider__isnull=True)
+    return set(queryset.values_list("provider_id", "observed_at", "region_id"))
+
+
+def _bulk_create_count_new(model, objects: List[Any], batch_size: int) -> int:
+    existing_keys = _existing_unique_keys(model, objects)
+    unique_objects_by_key = {}
+    for obj in objects:
+        key = _instance_unique_key(obj)
+        if key not in unique_objects_by_key:
+            unique_objects_by_key[key] = obj
+
+    new_keys = set(unique_objects_by_key) - existing_keys
+    objects_to_create = [obj for key, obj in unique_objects_by_key.items() if key in new_keys]
+    if objects_to_create:
+        model.objects.bulk_create(
+            objects_to_create,
+            batch_size=batch_size,
+            ignore_conflicts=True,
+        )
+    return len(new_keys)
 
 
 @transaction.atomic
@@ -299,14 +407,12 @@ def ingest_payload(
     Ingest a payload (dict or list). Returns a summary dict:
     {
         "created": <int>,
-        "errors": [ {"record": <original>, "error": <msg>}, ... ],
-        "skipped": <int>
+        "errors": [{"index": <record_index>, "message": <short_msg>}, ...],
+        "total_received": <int>
     }
 
     Provider_info will be resolved via get_or_create_provider and attached to records.
     """
-    provider = get_or_create_provider(provider_info)
-
     records = []
     if isinstance(payload, dict):
         # If it's a dict, maybe it contains a 'data' list or single record
@@ -322,8 +428,14 @@ def ingest_payload(
     else:
         raise IngestionError("Unsupported payload type; expected list or dict")
 
+    if len(records) > MAX_INGEST_RECORDS:
+        raise IngestionError(f"Payload exceeds maximum record limit of {MAX_INGEST_RECORDS}.")
+
+    provider = get_or_create_provider(provider_info)
+
     created_count = 0
     errors: List[Dict[str, Any]] = []
+    error_count = 0
     # prepare containers for bulk_create
     weather_objs: List[Weather] = []
     air_objs: List[Air] = []
@@ -331,13 +443,13 @@ def ingest_payload(
 
     for idx, rec in enumerate(records):
         if not isinstance(rec, dict):
-            errors.append(
-                {"index": idx, "record": rec, "error": "record must be an object/dict"}
-            )
+            error_count += 1
+            _record_error(errors, idx, "record must be an object/dict")
             continue
         inst, err = parse_and_prepare_instance(rec, provider)
         if err:
-            errors.append({"index": idx, "record": rec, "error": err})
+            error_count += 1
+            _record_error(errors, idx, err)
             continue
         # collect per model
         if isinstance(inst, Weather):
@@ -347,44 +459,39 @@ def ingest_payload(
         elif isinstance(inst, Rainfall):
             rain_objs.append(inst)
         else:
-            errors.append(
-                {"index": idx, "record": rec, "error": "unknown instance type"}
-            )
+            error_count += 1
+            _record_error(errors, idx, "unknown instance type")
             continue
 
     # Bulk save each model type
     try:
         if weather_objs:
-            Weather.objects.bulk_create(
-                weather_objs, batch_size=batch_size, ignore_conflicts=True
-            )
-            created_count += len(weather_objs)
+            created_count += _bulk_create_count_new(Weather, weather_objs, batch_size)
         if air_objs:
-            Air.objects.bulk_create(
-                air_objs, batch_size=batch_size, ignore_conflicts=True
-            )
-            created_count += len(air_objs)
+            created_count += _bulk_create_count_new(Air, air_objs, batch_size)
         if rain_objs:
-            Rainfall.objects.bulk_create(
-                rain_objs, batch_size=batch_size, ignore_conflicts=True
-            )
-            created_count += len(rain_objs)
+            created_count += _bulk_create_count_new(Rainfall, rain_objs, batch_size)
     except Exception as e:
         logger.exception("Bulk create failed: %s", e)
         # On failure, try to save one-by-one to get detailed errors (best-effort)
-        for inst in weather_objs + air_objs + rain_objs:
+        for idx, inst in enumerate(weather_objs + air_objs + rain_objs):
             try:
                 inst.save()
                 created_count += 1
             except Exception as e2:
-                errors.append({"record": repr(inst.__dict__), "error": str(e2)})
+                error_count += 1
+                _record_error(errors, idx, str(e2))
 
     # Update provider's last_sync_at on successful ingestion
     if provider and created_count > 0:
         provider.last_sync_at = timezone.now()
         provider.save(update_fields=["last_sync_at"])
 
-    return {"created": created_count, "errors": errors, "total_received": len(records)}
+    result = {"created": created_count, "errors": errors, "total_received": len(records)}
+    if error_count > len(errors):
+        result["error_count"] = error_count
+        result["errors_truncated"] = True
+    return result
 
 
 def _find_list_in_json(obj: Any) -> Optional[List[Any]]:
@@ -400,6 +507,42 @@ def _find_list_in_json(obj: Any) -> Optional[List[Any]]:
     return None
 
 
+def _host_resolves_to_public_ip(hostname: str) -> bool:
+    try:
+        address_infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return False
+
+    for address_info in address_infos:
+        ip_address = ipaddress.ip_address(address_info[4][0])
+        if (
+            ip_address.is_private
+            or ip_address.is_loopback
+            or ip_address.is_link_local
+            or ip_address.is_reserved
+            or ip_address.is_multicast
+            or ip_address.is_unspecified
+        ):
+            return False
+    return bool(address_infos)
+
+
+def _validate_source_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise IngestionError("source_url must use HTTPS")
+    if not parsed.hostname:
+        raise IngestionError("source_url must include a hostname")
+
+    allowed_hosts = set(getattr(settings, "WEATHER_INGEST_SOURCE_URL_ALLOWED_HOSTS", []))
+    hostname = parsed.hostname.casefold()
+    if not allowed_hosts or hostname not in {host.casefold() for host in allowed_hosts}:
+        raise IngestionError("source_url host is not allowed")
+    if not _host_resolves_to_public_ip(hostname):
+        raise IngestionError("source_url host does not resolve to a public IP")
+    return url
+
+
 def ingest_from_url(
     url: str,
     provider_info: Optional[Dict[str, Any]] = None,
@@ -412,23 +555,38 @@ def ingest_from_url(
 
     Errors from HTTP/fetch are raised as IngestionError.
     """
+    _validate_source_url(url)
     opts = dict(request_opts or {})
+    opts.pop("allow_redirects", None)
+    timeout = min(timeout, getattr(settings, "WEATHER_INGEST_SOURCE_URL_TIMEOUT_SECONDS", 10))
+    max_bytes = getattr(settings, "WEATHER_INGEST_SOURCE_URL_MAX_BYTES", 1024 * 1024)
     try:
-        resp = requests.get(url, timeout=timeout, **opts)
-    except Exception as e:
-        logger.exception("Failed to fetch URL %s: %s", url, e)
-        raise IngestionError(f"Failed to fetch URL: {e}")
+        resp = requests.get(url, timeout=timeout, allow_redirects=False, stream=True, **opts)
+    except Exception:
+        logger.exception("Failed to fetch configured source URL")
+        raise IngestionError("Failed to fetch source_url")
 
+    if resp.is_redirect or resp.is_permanent_redirect:
+        raise IngestionError("source_url redirects are not allowed")
     if resp.status_code != 200:
-        raise IngestionError(
-            f"Request to {url} failed with status {resp.status_code}: {resp.text[:200]}"
-        )
+        raise IngestionError("source_url request failed")
 
-    # Try to interpret response as JSON
+    content_type = resp.headers.get("Content-Type", "")
+    if "application/json" not in content_type.casefold():
+        raise IngestionError("source_url response must be application/json")
+
+    content = bytearray()
+    for chunk in resp.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        content.extend(chunk)
+        if len(content) > max_bytes:
+            raise IngestionError("source_url response exceeds size limit")
+
     try:
-        payload = resp.json()
-    except ValueError as e:
-        raise IngestionError(f"Response from {url} is not valid JSON: {e}")
+        payload = resp.json() if not content else json.loads(content.decode("utf-8"))
+    except ValueError:
+        raise IngestionError("source_url response is not valid JSON")
 
     # If payload is dict with nested list, try to extract list
     data_list = _find_list_in_json(payload)

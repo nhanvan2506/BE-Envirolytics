@@ -22,6 +22,7 @@ class DataProviderSerializer(serializers.ModelSerializer):
             "is_active",
         ]
         read_only_fields = ["id", "last_sync_at"]
+        extra_kwargs = {"auth_config": {"write_only": True, "required": False}}
 
 
 class _BaseEnvironmentSerializer(serializers.ModelSerializer):

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Iterable
@@ -28,6 +30,60 @@ def normalize_audit_value(value: Any) -> Any:
     return value
 
 
+REDACTED_VALUE = "[REDACTED]"
+AUDIT_MAX_DEPTH = 6
+AUDIT_MAX_KEYS = 80
+AUDIT_MAX_LIST_ITEMS = 40
+AUDIT_MAX_STRING_LENGTH = 512
+AUDIT_MAX_BYTES = 8192
+SENSITIVE_KEY_RE = re.compile(
+    r"(password|token|jwt|otp|authorization|cookie|secret|credential|auth_config|api[_-]?key|key)",
+    re.IGNORECASE,
+)
+
+
+def redact_audit_payload(value: Any, *, depth: int = 0, key_count: list[int] | None = None) -> Any:
+    """Redact and bound audit payloads before storage or publication."""
+    if key_count is None:
+        key_count = [0]
+    if depth > AUDIT_MAX_DEPTH:
+        return "[TRUNCATED_DEPTH]"
+    if isinstance(value, dict):
+        redacted: dict[str, Any] = {}
+        for raw_key, raw_item in value.items():
+            key_count[0] += 1
+            if key_count[0] > AUDIT_MAX_KEYS:
+                redacted["_truncated"] = "key_limit_exceeded"
+                break
+            key = str(raw_key)[:128]
+            redacted[key] = (
+                REDACTED_VALUE
+                if SENSITIVE_KEY_RE.search(key)
+                else redact_audit_payload(raw_item, depth=depth + 1, key_count=key_count)
+            )
+        return redacted
+    if isinstance(value, (list, tuple, set)):
+        items = list(value)[:AUDIT_MAX_LIST_ITEMS]
+        redacted_items = [
+            redact_audit_payload(item, depth=depth + 1, key_count=key_count)
+            for item in items
+        ]
+        if len(value) > AUDIT_MAX_LIST_ITEMS:
+            redacted_items.append("[TRUNCATED_LIST]")
+        return redacted_items
+    if isinstance(value, str) and len(value) > AUDIT_MAX_STRING_LENGTH:
+        return f"{value[:AUDIT_MAX_STRING_LENGTH]}[TRUNCATED]"
+    return value
+
+
+def bound_audit_payload(value: Any) -> Any:
+    redacted = redact_audit_payload(value)
+    encoded = json.dumps(redacted, default=str, separators=(",", ":")).encode("utf-8")
+    if len(encoded) <= AUDIT_MAX_BYTES:
+        return redacted
+    return {"_truncated": "payload_size_limit_exceeded", "original_size_bytes": len(encoded)}
+
+
 def build_instance_snapshot(
     instance: models.Model,
     *,
@@ -41,7 +97,7 @@ def build_instance_snapshot(
 
     snapshot: dict[str, Any] = {}
     for field in instance._meta.fields:
-        field_name = field.name
+        field_name = field.attname
         if field_name in excluded_fields:
             continue
         if use_include_filter and field_name not in allowed_fields:
@@ -100,7 +156,7 @@ def log_audit_event(
     request_user = getattr(request, "user", None) if request is not None else None
     resolved_actor_id = actor_id or getattr(request_user, "id", None)
     normalized_target_id = normalize_audit_value(target_id)
-    normalized_changes = normalize_audit_value(changes_json or {})
+    normalized_changes = bound_audit_payload(normalize_audit_value(changes_json or {}))
 
     audit_log = AuditLog.objects.create(
         actor_id=resolved_actor_id,

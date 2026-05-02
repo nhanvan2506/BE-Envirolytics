@@ -1,18 +1,29 @@
 import json
+import socket
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from api import ingestion_service
+from api.management.commands.consume_weather_ingestion import (
+    decode_weather_ingestion_message,
+    handle_weather_ingestion_message,
+)
+from api.audit import build_instance_snapshot, log_audit_event
+from api.authentication import MicroserviceJWTAuthentication
 from api.models import Air, AuditLog, DataProvider, Rainfall, Weather
 from api.monitoring import MonitoringSummaryView
+from api.views import DataProviderViewSet, IngestAPIView, MarkSyncView, WeatherViewSet
 
 
 @override_settings(WEATHER_INGEST_API_KEY="test-api-key-12345")
@@ -30,6 +41,31 @@ class APITests(TestCase):
             name="Test Provider",
             api_endpoint="https://example.com/api",
             is_active=True,
+        )
+        self.factory = APIRequestFactory()
+        self.admin_user = SimpleNamespace(
+            id=str(uuid4()),
+            role="Admin",
+            is_authenticated=True,
+            is_active=True,
+        )
+        citizen_id = str(uuid4())
+        self.citizen_user = SimpleNamespace(
+            id=citizen_id,
+            pk=citizen_id,
+            role="Citizen",
+            is_authenticated=True,
+            is_active=True,
+        )
+        local_government_id = str(uuid4())
+        self.local_government_user = SimpleNamespace(
+            id=local_government_id,
+            pk=local_government_id,
+            role="Local_Government",
+            is_authenticated=True,
+            is_active=True,
+            allowed_region_ids=[1],
+            allowed_provider_ids=[self.provider.id],
         )
 
     # ---------------------------------------------------------------
@@ -126,6 +162,229 @@ class APITests(TestCase):
         )
         self.assertIn(resp.status_code, [401, 403])
 
+    def test_api_key_rejected_for_crud_but_allowed_for_ingest_and_mark_sync(self):
+        crud_resp = self.http_client.get(
+            "/api/weather/providers/",
+            **self.api_key_header,
+        )
+        self.assertIn(crud_resp.status_code, [401, 403])
+
+        ingest_payload = {
+            "type": "WEATHER",
+            "observed_at": "2026-03-14T10:00:00Z",
+            "region_id": 1,
+            "temp_c": 20.5,
+            "humidity_pct": 50.0,
+            "wind_speed_mps": 2.0,
+        }
+        ingest_resp = self.http_client.post(
+            "/api/weather/ingest/",
+            data=json.dumps(ingest_payload),
+            content_type="application/json",
+            **self.api_key_header,
+        )
+        self.assertEqual(ingest_resp.status_code, 200)
+
+        mark_sync_resp = self.http_client.put(
+            f"/api/weather/providers/{self.provider.id}/mark_sync/",
+            content_type="application/json",
+            **self.api_key_header,
+        )
+        self.assertEqual(mark_sync_resp.status_code, 200)
+
+    def test_cookie_jwt_rejected_for_unsafe_request(self):
+        request = self.factory.post("/api/weather/ingest/", {}, format="json")
+        request.COOKIES["access_token"] = "cookie-token"
+
+        with self.assertRaisesRegex(AuthenticationFailed, "Authorization Bearer token"):
+            MicroserviceJWTAuthentication().authenticate(cast(Any, request))
+
+    @patch("api.ingestion_service.ingest_payload")
+    def test_ingest_with_citizen_jwt_rejected(self, mock_ingest):
+        payload = {
+            "type": "WEATHER",
+            "observed_at": "2026-03-14T10:00:00Z",
+            "region_id": 1,
+            "temp_c": 20.5,
+            "humidity_pct": 50.0,
+            "wind_speed_mps": 2.0,
+        }
+        request = self.factory.post("/api/weather/ingest/", payload, format="json")
+        force_authenticate(request, user=self.citizen_user)
+
+        response = cast(Response, IngestAPIView.as_view()(request))
+
+        self.assertEqual(response.status_code, 403)
+        mock_ingest.assert_not_called()
+
+    @patch("api.ingestion_service.ingest_payload")
+    def test_ingest_with_local_government_jwt_allowed(self, mock_ingest):
+        payload = {
+            "type": "WEATHER",
+            "observed_at": "2026-03-14T10:00:00Z",
+            "region_id": 1,
+            "temp_c": 20.5,
+            "humidity_pct": 50.0,
+            "wind_speed_mps": 2.0,
+        }
+        mock_ingest.return_value = {"created": 1, "errors": [], "total_received": 1}
+        request = self.factory.post("/api/weather/ingest/", payload, format="json")
+        force_authenticate(request, user=self.local_government_user)
+
+        response = cast(Response, IngestAPIView.as_view()(request))
+
+        self.assertEqual(response.status_code, 200)
+        mock_ingest.assert_called_once()
+
+    @patch("api.ingestion_service.ingest_payload")
+    def test_local_government_region_outside_scope_rejected(self, mock_ingest):
+        payload = {
+            "type": "WEATHER",
+            "observed_at": "2026-03-14T10:00:00Z",
+            "region_id": 2,
+            "temp_c": 20.5,
+            "humidity_pct": 50.0,
+            "wind_speed_mps": 2.0,
+        }
+        request = self.factory.post("/api/weather/ingest/", payload, format="json")
+        force_authenticate(request, user=self.local_government_user)
+
+        response = cast(Response, IngestAPIView.as_view()(request))
+
+        self.assertEqual(response.status_code, 403)
+        mock_ingest.assert_not_called()
+
+    @patch("api.ingestion_service.ingest_payload")
+    def test_local_government_provider_outside_scope_rejected(self, mock_ingest):
+        other_provider = DataProvider.objects.create(
+            name="Other Provider",
+            api_endpoint="https://provider.example/other",
+            is_active=True,
+        )
+        payload = {
+            "payload": {
+                "type": "WEATHER",
+                "observed_at": "2026-03-14T10:00:00Z",
+                "region_id": 1,
+                "temp_c": 20.5,
+                "humidity_pct": 50.0,
+                "wind_speed_mps": 2.0,
+            },
+            "provider_id": other_provider.id,
+        }
+        request = self.factory.post("/api/weather/ingest/", payload, format="json")
+        force_authenticate(request, user=self.local_government_user)
+
+        response = cast(Response, IngestAPIView.as_view()(request))
+
+        self.assertEqual(response.status_code, 403)
+        mock_ingest.assert_not_called()
+
+    def test_local_government_mark_sync_provider_outside_scope_rejected(self):
+        other_provider = DataProvider.objects.create(
+            name="Mark Sync Other Provider",
+            api_endpoint="https://provider.example/mark-sync-other",
+            is_active=True,
+        )
+        request = self.factory.put(
+            f"/api/weather/providers/{other_provider.id}/mark_sync/",
+            {},
+            format="json",
+        )
+        force_authenticate(request, user=self.local_government_user)
+
+        response = cast(Response, MarkSyncView.as_view()(request, id=other_provider.id))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_weather_read_requires_authenticated_user(self):
+        request = self.factory.get("/api/weather/")
+
+        response = cast(Response, WeatherViewSet.as_view({"get": "list"})(request))
+
+        self.assertIn(response.status_code, [401, 403])
+
+    def test_weather_write_denies_regular_user(self):
+        request = self.factory.post(
+            "/api/weather/",
+            {
+                "observed_at": "2026-03-14T10:00:00Z",
+                "region_id": 1,
+                "temp_c": "20.5",
+                "humidity_pct": "50.0",
+                "wind_speed_mps": "2.0",
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.citizen_user)
+
+        response = cast(Response, WeatherViewSet.as_view({"post": "create"})(request))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_provider_response_does_not_expose_auth_config(self):
+        DataProvider.objects.create(
+            name="Secret Provider",
+            api_endpoint="https://provider.example/weather",
+            auth_config={"token": "provider-token"},
+            is_active=True,
+        )
+        request = self.factory.get("/api/weather/providers/")
+        force_authenticate(request, user=self.citizen_user)
+
+        response = cast(Response, DataProviderViewSet.as_view({"get": "list"})(request))
+        response.render()
+        response_text = response.content.decode("utf-8")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("auth_config", response_text)
+        self.assertNotIn("provider-token", response_text)
+
+    def test_provider_write_denies_regular_user(self):
+        request = self.factory.post(
+            "/api/weather/providers/",
+            {
+                "name": "Blocked Provider",
+                "api_endpoint": "https://provider.example/weather",
+                "auth_config": {"token": "provider-token"},
+            },
+            format="json",
+        )
+        force_authenticate(request, user=self.citizen_user)
+
+        response = cast(Response, DataProviderViewSet.as_view({"post": "create"})(request))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_audit_snapshot_and_event_redact_provider_secret(self):
+        provider = DataProvider.objects.create(
+            name="Audit Provider",
+            api_endpoint="https://provider.example/weather",
+            auth_config={"token": "provider-token"},
+            is_active=True,
+        )
+
+        snapshot = build_instance_snapshot(provider)
+        audit = log_audit_event(
+            request=None,
+            action_code="weather.provider.audit_test",
+            target_entity="DataProvider",
+            target_id=provider.id,
+            changes_json={"after": snapshot, "api_key": "secret-value"},
+        )
+
+        self.assertEqual(audit.changes_json["after"]["auth_config"], "[REDACTED]")
+        self.assertEqual(audit.changes_json["api_key"], "[REDACTED]")
+        self.assertNotIn("provider-token", json.dumps(audit.changes_json))
+
+    def test_invalid_region_filter_returns_bad_request(self):
+        request = self.factory.get("/api/weather/?region_id=abc")
+        force_authenticate(request, user=self.citizen_user)
+
+        response = cast(Response, WeatherViewSet.as_view({"get": "list"})(request))
+
+        self.assertEqual(response.status_code, 400)
+
     # ---------------------------------------------------------------
     # Batch ingestion
     # ---------------------------------------------------------------
@@ -173,6 +432,74 @@ class APITests(TestCase):
         self.assertIsNotNone(self.provider.last_sync_at)
         self.assertEqual(resp.json()["id"], self.provider.id)
 
+    @patch("api.ingestion_service.ingest_from_url")
+    def test_source_url_audit_is_sanitized(self, mock_ingest_from_url):
+        mock_ingest_from_url.return_value = {"created": 1, "errors": [], "total_received": 1}
+        source_url = (
+            "https://provider.example/data?api_key=secret&city=hanoi&token=jwt"
+            "&password=pw&auth_header=bearer#secret-fragment"
+        )
+        body = {"source_url": source_url, "provider_id": self.provider.id}
+
+        resp = self.http_client.post(
+            "/api/weather/ingest/",
+            data=json.dumps(body),
+            content_type="application/json",
+            **self.api_key_header,
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        audit = AuditLog.objects.filter(action_code="weather.ingest.url").latest("created_at")
+        sanitized_url = audit.changes_json["source_url"]
+        self.assertIn("api_key=%5BREDACTED%5D", sanitized_url)
+        self.assertIn("token=%5BREDACTED%5D", sanitized_url)
+        self.assertIn("password=%5BREDACTED%5D", sanitized_url)
+        self.assertIn("auth_header=%5BREDACTED%5D", sanitized_url)
+        self.assertIn("city=hanoi", sanitized_url)
+        self.assertNotIn("secret", sanitized_url)
+        self.assertNotIn("secret-fragment", sanitized_url)
+
+    def test_ingestion_max_records_returns_bad_request(self):
+        records = [
+            {
+                "type": "WEATHER",
+                "observed_at": "2026-03-14T10:00:00Z",
+                "region_id": 1,
+                "temp_c": 20.5,
+                "humidity_pct": 50.0,
+                "wind_speed_mps": 2.0,
+            }
+            for _ in range(1001)
+        ]
+
+        resp = self.http_client.post(
+            "/api/weather/ingest/",
+            data=json.dumps(records),
+            content_type="application/json",
+            **self.api_key_header,
+        )
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("maximum record limit", resp.json()["detail"])
+
+    def test_ingestion_errors_do_not_echo_raw_record(self):
+        record = {"not_a_secret": "visible", "password": "raw-secret"}
+
+        result = ingestion_service.ingest_payload([record], provider_info={"id": self.provider.id})
+
+        self.assertEqual(result["created"], 0)
+        self.assertEqual(result["errors"][0]["index"], 0)
+        self.assertIn("message", result["errors"][0])
+        self.assertNotIn("record", result["errors"][0])
+        self.assertNotIn("raw-secret", json.dumps(result["errors"]))
+
+    def test_ingestion_errors_are_capped(self):
+        result = ingestion_service.ingest_payload(["bad-record"] * 51)
+
+        self.assertEqual(len(result["errors"]), 50)
+        self.assertEqual(result["error_count"], 51)
+        self.assertTrue(result["errors_truncated"])
+
     # ---------------------------------------------------------------
     # Duplicate handling (integration — hits real DB)
     # ---------------------------------------------------------------
@@ -202,6 +529,9 @@ class APITests(TestCase):
         )
         self.assertEqual(resp1.status_code, 200)
 
+        self.provider.refresh_from_db()
+        first_last_sync_at = self.provider.last_sync_at
+
         resp2 = self.http_client.post(
             "/api/weather/ingest/",
             data=json.dumps(body),
@@ -210,8 +540,149 @@ class APITests(TestCase):
         )
         self.assertEqual(resp2.status_code, 200)
 
+        self.provider.refresh_from_db()
         count = Weather.objects.filter(provider=self.provider, region_id=1).count()
         self.assertEqual(count, 1)
+        self.assertEqual(resp1.json()["created"], 1)
+        self.assertEqual(resp2.json()["created"], 0)
+        self.assertEqual(self.provider.last_sync_at, first_last_sync_at)
+
+
+    def test_ingestion_validation_rejects_invalid_values_and_preserves_zero(self):
+        future_time = timezone.now() + timedelta(minutes=10)
+        invalid_record = {
+            "type": "WEATHER",
+            "observed_at": future_time.isoformat(),
+            "region_id": 1,
+            "location_lat": 91,
+            "location_lon": 181,
+            "temp_c": 0,
+            "humidity_pct": 101,
+            "wind_speed_mps": -1,
+        }
+        valid_zero_record = {
+            "type": "WEATHER",
+            "observed_at": "2026-03-19T12:00:00Z",
+            "region_id": 1,
+            "location_lat": 0,
+            "location_lon": 0,
+            "temp_c": 0,
+            "humidity_pct": 0,
+            "wind_speed_mps": 0,
+            "wind_dir_deg": 0,
+            "uv": 0,
+        }
+
+        invalid_instance, invalid_error = ingestion_service.parse_and_prepare_instance(
+            invalid_record,
+            self.provider,
+        )
+        valid_instance, valid_error = ingestion_service.parse_and_prepare_instance(
+            valid_zero_record,
+            self.provider,
+        )
+
+        self.assertIsNone(invalid_instance)
+        self.assertIsNotNone(invalid_error)
+        self.assertIsNotNone(valid_instance)
+        self.assertIsNone(valid_error)
+        self.assertEqual(valid_instance.temp_c, 0)
+        self.assertEqual(valid_instance.humidity_pct, 0)
+        self.assertEqual(valid_instance.wind_speed_mps, 0)
+
+    @override_settings(WEATHER_INGEST_SOURCE_URL_ALLOWED_HOSTS=[])
+    def test_source_url_ingestion_disabled_without_allowlist(self):
+        with self.assertRaisesRegex(
+            ingestion_service.IngestionError,
+            "source_url host is not allowed",
+        ):
+            ingestion_service.ingest_from_url("https://api.openweathermap.org/data.json")
+
+    @override_settings(WEATHER_INGEST_SOURCE_URL_ALLOWED_HOSTS=["api.openweathermap.org"])
+    def test_source_url_ingestion_rejects_private_resolved_ip(self):
+        with patch("api.ingestion_service.socket.getaddrinfo") as mock_getaddrinfo:
+            mock_getaddrinfo.return_value = [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+            ]
+
+            with self.assertRaisesRegex(
+                ingestion_service.IngestionError,
+                "source_url host does not resolve to a public IP",
+            ):
+                ingestion_service.ingest_from_url("https://api.openweathermap.org/data.json")
+
+
+class WeatherIngestionKafkaConsumerTests(TestCase):
+    def test_envelope_maps_provider_id_and_records_to_ingest_payload(self):
+        raw_message = json.dumps(
+            {
+                "event_id": "evt-weather-1",
+                "event_type": "weather.ingest.normalized",
+                "provider_id": 7,
+                "data_type": "WEATHER",
+                "source": "nifi",
+                "occurred_at": "2026-03-14T10:00:00Z",
+                "records": [
+                    {
+                        "region_id": 1,
+                        "temp_c": 20.5,
+                        "humidity_pct": 50.0,
+                        "wind_speed_mps": 2.0,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        calls = []
+
+        def fake_ingest(payload, provider_info=None):
+            calls.append((payload, provider_info))
+            return {"created": 1, "errors": [], "total_received": 1}
+
+        should_commit = handle_weather_ingestion_message(raw_message, ingest_func=fake_ingest)
+
+        self.assertTrue(should_commit)
+        self.assertEqual(len(calls), 1)
+        payload, provider_info = calls[0]
+        self.assertEqual(provider_info, {"id": 7})
+        self.assertEqual(payload[0]["type"], "WEATHER")
+        self.assertEqual(payload[0]["observed_at"], "2026-03-14T10:00:00Z")
+        self.assertEqual(payload[0]["region_id"], 1)
+
+    def test_invalid_envelope_returns_commit_without_calling_ingest(self):
+        calls = []
+        raw_message = json.dumps({"event_id": "bad-event", "records": {"bad": "shape"}})
+
+        def fake_ingest(payload, provider_info=None):
+            calls.append((payload, provider_info))
+            return {"created": 0, "errors": [], "total_received": 0}
+
+        should_commit = handle_weather_ingestion_message(raw_message, ingest_func=fake_ingest)
+
+        self.assertTrue(should_commit)
+        self.assertEqual(calls, [])
+
+    def test_legacy_payload_list_is_supported(self):
+        raw_message = json.dumps(
+            [
+                {
+                    "type": "AIR",
+                    "observed_at": "2026-03-14T10:00:00Z",
+                    "region_id": 1,
+                    "aqi": 42,
+                    "pm2_5": 12.5,
+                    "pm10": 20.0,
+                }
+            ]
+        )
+
+        payload, provider_info, event_id = decode_weather_ingestion_message(raw_message)
+
+        self.assertEqual(event_id, "unknown")
+        self.assertIsNone(provider_info)
+        self.assertEqual(payload[0]["type"], "AIR")
+
+    def test_command_startup_check_does_not_require_kafka(self):
+        call_command("consume_weather_ingestion", max_messages=0)
 
 
 @override_settings(
@@ -341,9 +812,11 @@ class MonitoringSummaryViewTests(TestCase):
             "healthy",
         )
         self.assertTrue(data["health"]["dependencies"]["object_storage"]["configured"])
-        self.assertEqual(
-            data["health"]["dependencies"]["object_storage"]["bucket_name"],
-            "weather-tests",
+        self.assertTrue(
+            data["health"]["dependencies"]["object_storage"]["bucket_configured"]
+        )
+        self.assertTrue(
+            data["health"]["dependencies"]["object_storage"]["endpoint_configured"]
         )
         self.assertEqual(
             data["health"]["dependencies"]["object_storage"]["telemetry_source"],
@@ -725,7 +1198,7 @@ class MonitoringSummaryViewTests(TestCase):
         self.assertGreater(data["data_freshness"]["age_seconds"], 6 * 60 * 60)
         self.assertEqual(data["ingestion_summary"]["status"], "degraded")
         self.assertEqual(data["ingestion_summary"]["total_records_ingested"], 1)
-        self.assertEqual(data["ingestion_summary"]["recent_ingestion_count"], 0)
+        self.assertEqual(data["ingestion_summary"]["recent_ingestion_count"], 1)
         self.assertEqual(data["ingestion_summary"]["recent_received_count"], 2)
         self.assertEqual(data["ingestion_summary"]["recent_failed_record_count"], 2)
         self.assertEqual(data["ingestion_summary"]["recent_job_count"], 1)
@@ -896,7 +1369,10 @@ class MonitoringSummaryViewTests(TestCase):
         self.assertEqual(data["error_indicators"]["status"], "unknown")
         self.assertEqual(
             data["issues"]["errors"][0],
-            {"code": "summary_aggregation_failed", "message": "boom"},
+            {
+                "code": "summary_aggregation_failed",
+                "message": "Monitoring summary aggregation failed.",
+            },
         )
         self.assertEqual(data["last_updated_at"], None)
         mock_build_monitoring_sections.assert_called_once()

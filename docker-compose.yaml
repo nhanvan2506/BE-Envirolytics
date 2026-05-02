@@ -214,6 +214,8 @@ services:
             MINIO_BUCKET_IAM: iam
             SERVICE_CONTROL_REDIS_URL: ${AUTH_SERVICE_CONTROL_REDIS_URL:-redis://auth-redis:6379/0}
             REDIS_CACHE_URL: ${AUTH_REDIS_CACHE_URL:-redis://auth-redis:6379/1}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/auth-service:/app
             - ./shared:/app/shared
@@ -248,6 +250,8 @@ services:
             CAMPAIGN_MINIO_SECRET_KEY: ${CAMPAIGN_MINIO_SECRET_KEY:?Set CAMPAIGN_MINIO_SECRET_KEY in local shell or env file before running compose}
             MINIO_BUCKET_CAMPAIGN: ${MINIO_BUCKET_CAMPAIGN:-campaign}
             MINIO_BUCKET_NAME: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/campaign-service:/app
             - ./shared:/app/shared
@@ -310,6 +314,8 @@ services:
             FEEDBACK_MINIO_SECRET_KEY: ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose}
             MINIO_BUCKET_FEEDBACK: ${MINIO_BUCKET_FEEDBACK:-feedback}
             MINIO_BUCKET_NAME: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/feedback-service:/app
             - ./shared:/app/shared
@@ -328,6 +334,7 @@ services:
         container_name: weather-migrate
         restart: 'no'
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
@@ -336,12 +343,15 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
             AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
             MINIO_BUCKET_NAME: weather
             WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:?Set WEATHER_INGEST_API_KEY in local shell or env file before running compose}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/weather-service:/app
             - ./shared:/app/shared
@@ -414,6 +424,8 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
@@ -481,6 +493,8 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
@@ -531,6 +545,8 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
@@ -593,6 +609,8 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             OTEL_SERVICE_NAME: campaign-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -783,6 +801,8 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             OTEL_SERVICE_NAME: feedback-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -810,6 +830,7 @@ services:
         container_name: weather-service
         restart: on-failure
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             APP_PORT: 8004
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
@@ -820,6 +841,7 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
@@ -830,11 +852,57 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             OTEL_SERVICE_NAME: weather-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
             OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        volumes:
+            - ./services/weather-service:/app
+            - /dev/null:/app/.env:ro
+            - ./shared:/app/shared
+        depends_on:
+            weather-db:
+                condition: service_healthy
+            weather-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    weather-ingestion-consumer:
+        build:
+            context: .
+            dockerfile: ./services/weather-service/Dockerfile
+        container_name: weather-ingestion-consumer
+        restart: on-failure
+        environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${WEATHER_ALLOWED_HOSTS:-localhost,127.0.0.1,weather-service}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WEATHER_DB_NAME:-weather}
+            DB_USER: ${WEATHER_DB_USER:-postgres}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
+            DB_HOST: weather-db
+            DB_PORT: 5432
+            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+            OTEL_SERVICE_NAME: weather-ingestion-consumer
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: sh -c "exec /usr/local/bin/python manage.py consume_weather_ingestion"
         volumes:
             - ./services/weather-service:/app
             - /dev/null:/app/.env:ro
@@ -897,34 +965,40 @@ services:
 
     # --- APACHE NIFI (Data Ingestion Pipeline) ---
     nifi:
-        image: apache/nifi:2.8.0
+        image: apache/nifi:1.25.0
         container_name: nifi
         restart: unless-stopped
         environment:
-            # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
+            # --- HTTP mode for local access ---
             - NIFI_WEB_HTTP_PORT=8080
             - NIFI_WEB_HTTP_HOST=0.0.0.0
             # Enable NiFi HTTPS listener on 8443 so nginx can proxy to it
             - NIFI_WEB_HTTPS_PORT=8443
             - NIFI_WEB_HTTPS_HOST=0.0.0.0
 
-            # --- CẤU HÌNH PROXY (Quan trọng để NiFi tin tưởng Nginx) ---
+            # --- Proxy settings for local nginx routing ---
             - NIFI_WEB_PROXY_HOST=localhost:443
             - NIFI_WEB_PROXY_CONTEXT_PATH=/nifi
 
-            # --- TÀI KHOẢN ĐĂNG NHẬP ---
+            # --- Single-user login settings ---
             - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USER:-admin}
             - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:?Set NIFI_PASSWORD in local shell or env file before running compose}
 
-            # --- TỐI ƯU TÀI NGUYÊN ---
+            # --- JVM resource settings ---
             - NIFI_JVM_HEAP_INIT=1g
             - NIFI_JVM_HEAP_MAX=2g
 
-            # --- BIẾN MÔI TRƯỜNG WEATHER API ---
+            # --- Weather ingestion settings ---
             - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY:-}
             - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
             - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
             - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:?Set WEATHER_INGEST_API_KEY in local shell or env file before running compose}
+            - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            - WEATHER_INGEST_KAFKA_TOPIC=${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            - WEATHER_INGEST_KAFKA_GROUP_ID=${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+        depends_on:
+            kafka:
+                condition: service_healthy
         volumes:
             - nifi_data:/opt/nifi/nifi-current/data
             - ./nifi/logs:/opt/nifi/nifi-current/logs
