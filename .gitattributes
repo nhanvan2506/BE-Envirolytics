@@ -1,5 +1,5 @@
 # Auto normalize text files
-* text=auto
+* text=auto eol=lf
 
 # Force LF for source code (important for Linux/Docker)
 *.py text eol=lf

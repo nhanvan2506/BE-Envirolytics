@@ -49,7 +49,7 @@ DEBUG = get_bool_env("DEBUG", True)
 
 ALLOWED_HOSTS = get_list_env(
     "ALLOWED_HOSTS",
-    ["localhost", "127.0.0.1", "forecast-service"],
+    ["localhost", "127.0.0.1", "forecast-service", "nginx"],
 )
 
 
@@ -142,7 +142,7 @@ TIME_ZONE = 'UTC'
 
 USE_I18N = True
 
-USE_TZ = True
+USE_TZ = False
 
 
 # Static files (CSS, JavaScript, Images)

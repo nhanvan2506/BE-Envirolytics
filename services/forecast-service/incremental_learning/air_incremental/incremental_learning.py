@@ -162,24 +162,7 @@ def load_aqi_from_db(
     provinces=None,
     table: str = AQI_TABLE,
 ) -> pd.DataFrame:
-    """
-    Load AQI rows from PostgreSQL and return a DataFrame ready for the pipeline.
 
-    The air_quality_data table already uses 'timestamp' and 'province' so no
-    column renaming is needed.
-
-    Parameters
-    ----------
-    after_ts  : timestamp-like, optional
-        Return only rows with timestamp STRICTLY AFTER this value.
-        Pass `last_day_trained_until` to fetch only new data.
-    up_to_ts  : timestamp-like, optional
-        Return only rows with timestamp <= this value.
-    provinces : list[str], optional
-        Restrict to these province names.
-    table     : str
-        Table name (default: AQI_TABLE env-var or "air_quality_data").
-    """
     from sqlalchemy import text
 
     engine = get_db_engine()

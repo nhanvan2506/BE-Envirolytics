@@ -2,10 +2,11 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 
 # ── CONFIG ─────────────────────────────────────────────
-CSV_PATH = r"D:\HK252\Capstone_project\BE-Envirolytics\services\forecast-service\incremental_learning\data\processed_clean.csv"
+CSV_PATH = r"D:\HK252\Capstone_project\BE-Envirolytics\services\forecast-service\incremental_learning\data\vietnam_weather_2026_final_fixed_time.csv"
+# CSV_PATH = r"D:\HK252\Capstone_project\BE-Envirolytics\services\forecast-service\incremental_learning\data\processed_clean.csv"
 
 DB_HOST = "localhost"
-DB_PORT = "5433"
+DB_PORT = "5434"
 DB_NAME = "forecast_db"
 DB_USER = "forecast_user"
 DB_PASSWORD = "forecast_password"
@@ -24,25 +25,20 @@ df = pd.read_csv(CSV_PATH)
 # ── 3. CLEAN & CONVERT ───────────────────────────────
 print("Processing timestamp...")
 df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
-
-# drop rows lỗi timestamp
 df = df.dropna(subset=["timestamp"])
 
 # ── 4. FILTER (Feb + Mar 2026) ───────────────────────
-print("Filtering data (02 & 03 - 2026)...")
-df_filtered = df[
-    (df["timestamp"].dt.year == 2026) &
-    (df["timestamp"].dt.month.isin([2, 3]))
-].copy()
+# print("Filtering data (02 & 03 - 2026)...")
+# df_filtered = df[
+#     (df["timestamp"].dt.year == 2026) &
+#     (df["timestamp"].dt.month.isin([2, 3]))
+# ].copy()
 
 REQUIRED_COLUMNS = [
-    "timestamp", "province",
-    "temperature_2m", "relative_humidity_2m", "dew_point_2m",
-    "surface_pressure", "cloud_cover_mid", "cloud_cover_high",
-    "wind_speed_10m", "wind_gusts_10m", "rain"
+    "timestamp", "province", "latitude", "longitude", "temperature_2m", "relative_humidity_2m", "rain", "dew_point_2m", "weather_code", "surface_pressure", "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "wind_speed_10m", "wind_speed_100m", "wind_direction_10m", "wind_direction_100m", "wind_gusts_10m"
 ]
 
-df_filtered = df_filtered[REQUIRED_COLUMNS]
+df_filtered = df[REQUIRED_COLUMNS].copy()
 
 print(f"Filtered rows: {len(df_filtered):,}")
 
@@ -83,16 +79,10 @@ df_filtered.to_sql(temp_table, engine, if_exists="replace", index=False)
 with engine.connect() as conn:
     conn.execute(text(f"""
         INSERT INTO {TABLE_NAME} (
-            timestamp, province,
-            temperature_2m, relative_humidity_2m, dew_point_2m,
-            surface_pressure, cloud_cover_mid, cloud_cover_high,
-            wind_speed_10m, wind_gusts_10m, rain
+            timestamp, province, latitude, longitude, temperature_2m, relative_humidity_2m, rain, dew_point_2m, weather_code, surface_pressure, cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high, wind_speed_10m, wind_speed_100m, wind_direction_10m, wind_direction_100m, wind_gusts_10m
         )
         SELECT
-            timestamp, province,
-            temperature_2m, relative_humidity_2m, dew_point_2m,
-            surface_pressure, cloud_cover_mid, cloud_cover_high,
-            wind_speed_10m, wind_gusts_10m, rain
+            timestamp, province, latitude, longitude, temperature_2m, relative_humidity_2m, rain, dew_point_2m, weather_code, surface_pressure, cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high, wind_speed_10m, wind_speed_100m, wind_direction_10m, wind_direction_100m, wind_gusts_10m
         FROM {temp_table}
         ON CONFLICT (province, timestamp) DO NOTHING;
     """))

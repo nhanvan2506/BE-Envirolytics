@@ -5,6 +5,7 @@ from tqdm import tqdm
 import lightgbm as lgb
 import joblib
 import warnings
+from pathlib import Path
 warnings.filterwarnings("ignore")
 
 # ── Config ──────────────────────────────────────────────────────────────────
@@ -51,6 +52,7 @@ print("haha2")
 
 # ── Lags + rolling statistics ─────────────────────────────────────────────────
 LAGS = 72
+TRAIN_WINDOW_HOURS = 1440
 for lag in range(1, LAGS + 1):
     df[f"aqi_lag_{lag}"] = df.groupby("province")["us_aqi"].shift(lag)
 
@@ -95,7 +97,8 @@ print("haha4")
 for h in range(1, PRED_LEN + 1):
     df[f"target_{h}"] = df.groupby("province")["us_aqi"].shift(-h)
 
-df = df.dropna().reset_index(drop=True)
+# df = df.dropna().reset_index(drop=True)
+df = df.dropna(subset=FEATURES).reset_index(drop=True)
 
 print("haha5")
 
@@ -173,16 +176,48 @@ for h in range(1, PRED_LEN + 1):
 print("haha8 - all models trained")
 
 # ── Save all models ───────────────────────────────────────────────────────────
+TRAIN_WINDOW_HOURS = 1440
+last_day = train_df["timestamp"].max()
+
+# Save context tail for lag features
+context_tail = (
+    train_df
+    .groupby("province", group_keys=False)
+    .apply(lambda g: g.sort_values("timestamp").tail(LAGS + PRED_LEN))
+    .reset_index(drop=True)
+)
+
+# Save training window for next incremental run
+training_window = (
+    train_df
+    .groupby("province", group_keys=False)
+    .apply(lambda g: g.sort_values("timestamp").tail(TRAIN_WINDOW_HOURS))
+    .reset_index(drop=True)
+)
+
+# Keep only raw columns in context_tail / training_window (no target_ columns)
+RAW_COLS = ["timestamp", "province", "latitude", "longitude",
+            "us_aqi", "us_aqi_pm2_5", "us_aqi_pm10",
+            "us_aqi_nitrogen_dioxide", "us_aqi_carbon_monoxide",
+            "us_aqi_ozone", "us_aqi_sulphur_dioxide"]
+context_tail    = context_tail[[c for c in RAW_COLS if c in context_tail.columns]]
+training_window = training_window[[c for c in RAW_COLS if c in training_window.columns]]
+
 joblib.dump({
-    "models":        models,          # dict {1: lgb_model, 2: lgb_model, ...}
-    "scaler":        scaler,
-    "label_encoder": le,
-    "features":      FEATURES,
-    "target":        TARGET,
-    "seq_len":       SEQ_LEN,
-    "pred_len":      PRED_LEN,
+    "models":                 models,
+    "scaler":                 scaler,
+    "label_encoder":          le,
+    "features":               FEATURES,
+    "target":                 TARGET,
+    "seq_len":                SEQ_LEN,
+    "pred_len":               PRED_LEN,
+    "last_day_trained_until": last_day,
+    "saved_at":               pd.Timestamp.now(tz="UTC").isoformat(),
+    "context_tail":           context_tail,
+    "training_window":        training_window,
 }, MODEL_PATH)
 print(f"All models saved to {MODEL_PATH}")
+print(f"last_day_trained_until: {last_day}")
 
 # ── Evaluation on test set ────────────────────────────────────────────────────
 print("\nEvaluating on test set...")
