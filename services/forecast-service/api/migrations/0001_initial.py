@@ -29,7 +29,6 @@ class Migration(migrations.Migration):
             ],
             options={
                 'db_table': 'air_quality_data',
-                'managed': False,
             },
         ),
         migrations.CreateModel(
@@ -58,7 +57,6 @@ class Migration(migrations.Migration):
             ],
             options={
                 'db_table': 'weather_data',
-                'managed': False,
             },
         ),
         migrations.CreateModel(

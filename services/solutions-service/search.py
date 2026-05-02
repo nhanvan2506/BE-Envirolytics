@@ -159,18 +159,34 @@ URL: {item['url']}
 # FULL PIPELINE HELPER
 # =========================================================
 
+def get_verified_sources_data(
+    metric: str,
+    value: float,
+    max_results: int = 5,
+) -> Dict[str, Any]:
+    """
+    Full helper for solution_model.py.
+    Returns both the raw source list and the prompt-ready formatted text.
+    """
+
+    results = search_guidelines(metric, value, max_results=max_results)
+    formatted_sources = format_sources_for_prompt(results)
+
+    return {
+        "results": results,
+        "formatted_sources": formatted_sources,
+    }
+
+
 def get_verified_sources(
     metric: str,
     value: float
 ) -> str:
     """
-    Full helper for solution_model.py
+    Backward-compatible wrapper returning only formatted prompt context.
     """
 
-    results = search_guidelines(metric, value)
-    formatted_sources = format_sources_for_prompt(results)
-
-    return formatted_sources
+    return get_verified_sources_data(metric, value)["formatted_sources"]
 
 if __name__ == "__main__":
     metric = "air_quality"

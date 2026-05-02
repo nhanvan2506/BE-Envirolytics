@@ -8,12 +8,12 @@ from typing import Any, Dict, List, Literal, Optional
 import requests
 from dotenv import load_dotenv
 
-from search import get_verified_sources
-from guidelines import (
-    get_air_quality_guideline,
-    get_temperature_guideline,
-    get_rain_probability_guideline,
-)
+from search import get_verified_sources_data
+# from guidelines import (
+#     get_air_quality_guideline,
+#     get_temperature_guideline,
+#     get_rain_probability_guideline,
+# )
 
 load_dotenv()
 
@@ -44,15 +44,15 @@ def normalize_province_name(province_name: str) -> str:
     ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
     return "".join(ch for ch in ascii_text.upper() if ch.isalnum())
 
-def get_guideline(metric: WeatherMetric, value: float) -> str:
-    if metric == "temperature":
-        return get_temperature_guideline(value)
-    elif metric == "air_quality":
-        return get_air_quality_guideline(value)
-    elif metric == "rain_probability":
-        return get_rain_probability_guideline(value)
-    else:
-        raise RuntimeError(f"Unsupported metric: {metric}")
+# def get_guideline(metric: WeatherMetric, value: float) -> str:
+#     if metric == "temperature":
+#         return get_temperature_guideline(value)
+#     elif metric == "air_quality":
+#         return get_air_quality_guideline(value)
+#     elif metric == "rain_probability":
+#         return get_rain_probability_guideline(value)
+#     else:
+#         raise RuntimeError(f"Unsupported metric: {metric}")
 
 def _bootstrap_django() -> None:
     if os.environ.get("DJANGO_SETTINGS_MODULE"):
@@ -253,7 +253,27 @@ def split_solutions(raw_text: str) -> List[str]:
     return (lines or blocks)[:3]
 
 
+def extract_first_url(value: str) -> str:
+    match = re.search(r"https?://[^\s)>\]}]+", value or "")
+    return match.group(0).rstrip(".,;:") if match else ""
+
+
 def _normalize_solution_item(item: Dict[str, Any], index: int) -> Dict[str, str]:
+    reference = str(
+        item.get("reference")
+        or item.get("reference_source")
+        or item.get("source")
+        or ""
+    ).strip()
+    reference_url = str(
+        item.get("reference_url")
+        or item.get("source_url")
+        or item.get("url")
+        or ""
+    ).strip()
+    if not reference_url:
+        reference_url = extract_first_url(reference)
+
     return {
         "id": index,
         "action": str(item.get("action") or "").strip(),
@@ -275,12 +295,8 @@ def _normalize_solution_item(item: Dict[str, Any], index: int) -> Dict[str, str]
             or item.get("evidence_confidence")
             or ""
         ).strip(),
-        "reference": str(
-            item.get("reference")
-            or item.get("reference_source")
-            or item.get("source")
-            or ""
-        ).strip(),
+        "reference": reference,
+        "reference_url": reference_url,
     }
 
 
@@ -333,6 +349,7 @@ def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
             "improvement": "",
             "confidence": "",
             "reference": "",
+            "reference_url": "",
         }
 
         current_field = ""
@@ -363,11 +380,18 @@ def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
                     current_field = "reference"
                     fields["reference"] = value
                     continue
+                if normalized_key in {"reference_url", "source_url", "url"}:
+                    current_field = "reference_url"
+                    fields["reference_url"] = value
+                    continue
 
             if current_field and normalized_line:
                 fields[current_field] = (
                     f"{fields[current_field]} {normalized_line}".strip()
                 )
+
+        if not fields["reference_url"]:
+            fields["reference_url"] = extract_first_url(fields["reference"])
 
         if fields["action"] and fields["impact"]:
             parsed_items.append(fields)
@@ -390,6 +414,7 @@ def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
             "improvement": "",
             "confidence": "",
             "reference": "",
+            "reference_url": "",
         }
 
         for line in lines:
@@ -410,6 +435,11 @@ def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
                 fields["confidence"] = value
             elif normalized_key in {"reference", "reference_source", "source"}:
                 fields["reference"] = value
+            elif normalized_key in {"reference_url", "source_url", "url"}:
+                fields["reference_url"] = value
+
+        if not fields["reference_url"]:
+            fields["reference_url"] = extract_first_url(fields["reference"])
 
         if fields["action"] and fields["impact"]:
             parsed_items.append(fields)
@@ -429,6 +459,7 @@ def parse_solutions(raw_text: str) -> List[Dict[str, str]]:
                 "improvement": "See detailed recommendation text in the raw response.",
                 "confidence": "Not specified",
                 "reference": "Not specified",
+                "reference_url": "",
             }
         )
     return fallback_items
@@ -439,7 +470,7 @@ def build_prompt(
     forecast_time: Any,
     metric: WeatherMetric,
     value: float,
-    local_guideline: Dict[str, Any],
+    online_guidance: str,
     verified_sources: str,
 ) -> str:
     time_label = format_prompt_time(forecast_time)
@@ -451,14 +482,14 @@ Time: {time_label}
 Metric: {metric}
 Current Value: {value}
 
-Local Guideline Standard:
-{local_guideline}
+Online Guidance Context:
+{online_guidance}
 
 Verified Online References:
 {verified_sources}
 
 Task:
-Based ONLY on the guideline and verified references above:
+Based ONLY on the online guidance context and verified references above:
 
 Generate EXACTLY 3 practical recommendations.
 
@@ -470,6 +501,7 @@ Impact: ...
 Improvement: ...
 Confidence: ...
 Reference: ...
+Reference URL: ...
 
 SOLUTION 2
 Action: ...
@@ -477,6 +509,7 @@ Impact: ...
 Improvement: ...
 Confidence: ...
 Reference: ...
+Reference URL: ...
 
 SOLUTION 3
 Action: ...
@@ -484,6 +517,7 @@ Impact: ...
 Improvement: ...
 Confidence: ...
 Reference: ...
+Reference URL: ...
 
 Rules:
 - no generic advice
@@ -492,6 +526,7 @@ Rules:
 - no explanation outside output
 - no <think> tags
 - every field must be a non-empty string
+- every Reference URL must be a direct https:// link from the verified references above
 - keep each recommendation in its own SOLUTION section
 """.strip()
 
@@ -538,8 +573,10 @@ def generate_solutions(
 
     resolved_time = weather["forecast_time"]
     value = weather["alert_value"]  
-    local_guideline = get_guideline(metric, value)
-    verified_sources = get_verified_sources(metric, value)
+    # local_guideline = get_guideline(metric, value)
+    source_bundle = get_verified_sources_data(metric, value)
+    verified_sources = source_bundle["formatted_sources"]
+    online_guidance = verified_sources
 
     print(f"  -> {metric}: {value} {METRIC_UNIT[metric]}")
     prompt = build_prompt(
@@ -547,7 +584,7 @@ def generate_solutions(
     resolved_time,
     metric,
     value,
-    local_guideline,
+    online_guidance,
     verified_sources,
 )
 
@@ -601,8 +638,9 @@ def generate_solutions(
         },
         "model":         model_used,
         "is_backup":     model_used == BACKUP_MODEL,  
-        "guideline_used": local_guideline,
+        "guideline_used": online_guidance,
         "verified_sources": verified_sources,
+        "verified_sources_list": source_bundle["results"],
         "raw_solution":  raw,
         "solutions":     solutions,
     }

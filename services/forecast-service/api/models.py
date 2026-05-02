@@ -5,7 +5,7 @@ from django.db import models
 # AIR QUALITY DATA
 # =========================
 class AirQualityData(models.Model):
-    timestamp = models.DateTimeField()
+    timestamp = models.DateTimeField(help_text="force-migrate")
     province = models.CharField(max_length=100)
 
     latitude = models.FloatField(null=True, blank=True)
@@ -20,7 +20,6 @@ class AirQualityData(models.Model):
     us_aqi_sulphur_dioxide = models.IntegerField(null=True, blank=True)
 
     class Meta:
-        managed = False
         db_table = "air_quality_data"
         unique_together = ("province", "timestamp")
 
@@ -30,7 +29,7 @@ class AirQualityData(models.Model):
 # =========================
 class WeatherData(models.Model):
     province = models.TextField()
-    timestamp = models.DateTimeField()
+    timestamp = models.DateTimeField(help_text="force-migrate")
 
     latitude = models.FloatField(null=True, blank=True)
     longitude = models.FloatField(null=True, blank=True)
@@ -55,7 +54,6 @@ class WeatherData(models.Model):
     wind_gusts_10m = models.FloatField(null=True, blank=True)
 
     class Meta:
-        managed = False
         db_table = "weather_data"
         unique_together = ("province", "timestamp")
 
