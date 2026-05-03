@@ -8,10 +8,10 @@ echo "🚀 Starting feedback-service application server..."
 # Auto-detect debug mode and run appropriate server
 if [ "$DEBUG" = "True" ]; then
     echo "📝 Development mode: Running Django development server..."
-    exec opentelemetry-instrument python manage.py runserver 0.0.0.0:${APP_PORT:-8003}
+    exec python manage.py runserver 0.0.0.0:${APP_PORT:-8003}
 else
     echo "⚙️ Production mode: Running Gunicorn with logging enabled..."
-    exec opentelemetry-instrument gunicorn apps.wsgi:application \
+    exec gunicorn apps.wsgi:application \
         --bind 0.0.0.0:${APP_PORT:-8003} \
         --workers 3 \
         --worker-class sync \

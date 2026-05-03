@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/delete [--volumes --yes] [--images local|all --yes]
+
+Stop and remove local Compose containers and networks safely. By default this
+keeps images and named volumes, so the next startup is faster and local data is
+preserved.
+
+Options:
+  --volumes             Also delete named Compose volumes. Requires --yes.
+  --images local|all    Also delete Compose images. Requires --yes.
+  --rmi local|all       Alias for --images.
+  --yes                 Confirm destructive volume or image deletion.
+  -h, --help            Show this help text.
+
+Examples:
+  ./scripts/delete
+  ./scripts/delete --volumes --yes
+  ./scripts/delete --images local --yes
+
+Notes:
+  - This script does not run docker system prune or docker image prune.
+  - Do not use --volumes unless you intentionally want to delete local database,
+    Kafka, MinIO, NiFi, Prometheus, and Grafana data volumes.
+  - Do not use --images unless you intentionally want images rebuilt or pulled
+    again later.
+EOF
+}
+
+remove_volumes=false
+rmi_type=""
+yes=false
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --volumes)
+            remove_volumes=true
+            ;;
+        --images|--rmi)
+            option_name="$1"
+            shift
+            if [ "$#" -eq 0 ]; then
+                die "$option_name requires local or all"
+            fi
+            case "$1" in
+                local|all)
+                    rmi_type="$1"
+                    ;;
+                *)
+                    die "Image removal mode must be local or all"
+                    ;;
+            esac
+            ;;
+        --yes|-y)
+            yes=true
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        *)
+            die "Unknown option: $1"
+            ;;
+    esac
+    shift
+done
+
+if { [ "$remove_volumes" = true ] || [ -n "$rmi_type" ]; } && [ "$yes" != true ]; then
+    die "Destructive cleanup requires an explicit --yes flag"
+fi
+
+args=(down --remove-orphans)
+
+if [ "$remove_volumes" = true ]; then
+    echo "Warning: named Compose volumes will be deleted. Local service data will be lost."
+    args+=(--volumes)
+fi
+
+if [ -n "$rmi_type" ]; then
+    echo "Warning: Compose images matching '$rmi_type' will be removed. They must be rebuilt or pulled later."
+    args+=(--rmi "$rmi_type")
+fi
+
+echo "Stopping and removing local Compose containers and networks..."
+compose "${args[@]}"

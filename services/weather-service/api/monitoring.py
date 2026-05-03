@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .models import Air, AuditLog, DataProvider, QualityFlag, Rainfall, Weather
 from .permissions import IsAdmin
 
@@ -151,8 +152,8 @@ def _get_object_storage_dependency():
         return {
             "status": "unknown",
             "configured": False,
-            "bucket_name": bucket_name,
-            "endpoint": internal_endpoint,
+            "bucket_configured": bool(bucket_name),
+            "endpoint_configured": bool(internal_endpoint),
             "telemetry_source": "configuration_only",
         }
 
@@ -167,10 +168,10 @@ def _get_object_storage_dependency():
         return {
             "status": "unhealthy",
             "configured": True,
-            "bucket_name": bucket_name,
-            "endpoint": internal_endpoint,
+            "bucket_configured": bool(bucket_name),
+            "endpoint_configured": bool(internal_endpoint),
             "latency_ms": latency_ms,
-            "error": str(exc),
+            "error": "object_storage_probe_failed",
             "telemetry_source": "head_bucket_probe",
         }
 
@@ -178,8 +179,8 @@ def _get_object_storage_dependency():
     return {
         "status": "healthy",
         "configured": True,
-        "bucket_name": bucket_name,
-        "endpoint": internal_endpoint,
+        "bucket_configured": bool(bucket_name),
+        "endpoint_configured": bool(internal_endpoint),
         "latency_ms": latency_ms,
         "telemetry_source": "head_bucket_probe",
     }
@@ -1221,6 +1222,7 @@ def _build_monitoring_sections(generated_at):
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
 
     def get(self, request):
@@ -1279,12 +1281,12 @@ class MonitoringSummaryView(APIView):
                     or data_quality["status"] == "degraded"
                 ):
                     summary_status = "degraded"
-            except Exception as exc:
+            except Exception:
                 summary_status = "degraded"
                 errors.append(
                     {
                         "code": "summary_aggregation_failed",
-                        "message": str(exc),
+                        "message": "Monitoring summary aggregation failed.",
                     }
                 )
 

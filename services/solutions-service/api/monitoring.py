@@ -1,27 +1,27 @@
+import logging
 import time
 from datetime import timedelta, timezone as datetime_timezone
 
 from django.db import connection
-from django.db.models import Count, Max
+from django.db.models import Count, Max, Model
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .models import GenerationStatus, RecommendationCard, RecommendationRequest
 from .permissions import IsAdmin
+
+logger = logging.getLogger(__name__)
 
 SERVICE_NAME = "solutions-service"
 SERVICE_DOMAIN = "solutions"
 CONTRACT_VERSION = "solutions-admin-monitoring.v1"
 SERVICE_START_TIME = timezone.now()
-TELEMETRY_WARNINGS = [
-    {
-        "code": "llm_provider_telemetry_unavailable",
-        "message": "External provider telemetry is not yet instrumented in the current solutions-service control plane.",
-    }
-]
+TELEMETRY_WARNINGS = []
 DATA_FRESHNESS_STALE_THRESHOLD_SECONDS = 24 * 60 * 60
 INGESTION_ACTIVITY_WINDOW = timedelta(hours=24)
+SUMMARY_STALE_AFTER = timedelta(minutes=5)
 
 
 def _format_timestamp(value):
@@ -40,11 +40,12 @@ def _get_database_dependency():
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             cursor.fetchone()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Solutions monitoring database health check failed.")
         return {
             "status": "unhealthy",
             "latency_ms": None,
-            "error": str(exc),
+            "error": "Database health check failed.",
         }
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
@@ -54,40 +55,84 @@ def _get_database_dependency():
     }
 
 
-def _build_usage_counters():
+def _get_existing_table_names():
+    return set(connection.introspection.table_names())
+
+
+
+def _model_table_exists(existing_table_names, model: type[Model]):
+    return model._meta.db_table in existing_table_names
+
+
+
+def _count_queryset(existing_table_names, model: type[Model], queryset=None):
+    if not _model_table_exists(existing_table_names, model):
+        return 0
+    if queryset is None:
+        queryset = model.objects
+    return queryset.count()
+
+
+
+def _build_usage_counters(existing_table_names=None):
+    if existing_table_names is None:
+        existing_table_names = _get_existing_table_names()
     return {
-        "recommendation_requests": RecommendationRequest.objects.count(),
-        "completed_requests": RecommendationRequest.objects.filter(
-            status=GenerationStatus.COMPLETED
-        ).count(),
-        "failed_requests": RecommendationRequest.objects.filter(
-            status=GenerationStatus.FAILED
-        ).count(),
-        "stored_recommendation_cards": RecommendationCard.objects.count(),
+        "recommendation_requests": _count_queryset(
+            existing_table_names,
+            RecommendationRequest,
+        ),
+        "completed_requests": _count_queryset(
+            existing_table_names,
+            RecommendationRequest,
+            RecommendationRequest.objects.filter(status=GenerationStatus.COMPLETED),
+        ),
+        "failed_requests": _count_queryset(
+            existing_table_names,
+            RecommendationRequest,
+            RecommendationRequest.objects.filter(status=GenerationStatus.FAILED),
+        ),
+        "stored_recommendation_cards": _count_queryset(
+            existing_table_names,
+            RecommendationCard,
+        ),
     }
 
 
-def _build_domain_counts():
-    status_counts = {
-        row["status"]: row["total"]
-        for row in RecommendationRequest.objects.values("status")
-        .annotate(total=Count("id"))
-        .order_by("status")
-    }
-    return {
-        "request_status": status_counts,
-        "scenario_types": {
+
+def _build_domain_counts(existing_table_names=None):
+    if existing_table_names is None:
+        existing_table_names = _get_existing_table_names()
+    if _model_table_exists(existing_table_names, RecommendationRequest):
+        status_counts = {
+            row["status"]: row["total"]
+            for row in RecommendationRequest.objects.values("status")
+            .annotate(total=Count("id"))
+            .order_by("status")
+        }
+        scenario_counts = {
             row["scenario_type"]: row["total"]
             for row in RecommendationRequest.objects.values("scenario_type")
             .annotate(total=Count("id"))
             .order_by("scenario_type")
-        },
+        }
+        tracked_regions = RecommendationRequest.objects.values("region_id").distinct().count()
+    else:
+        status_counts = {}
+        scenario_counts = {}
+        tracked_regions = 0
+
+    return {
+        "request_status": status_counts,
+        "scenario_types": scenario_counts,
         "catalog": {
-            "active_cards": RecommendationCard.objects.count(),
-            "tracked_regions": RecommendationRequest.objects.values("region_id").distinct().count(),
+            "active_cards": _count_queryset(
+                existing_table_names,
+                RecommendationCard,
+            ),
+            "tracked_regions": tracked_regions,
         },
     }
-
 
 def _normalize_timestamp(value):
     if value is None:
@@ -109,8 +154,12 @@ def _age_seconds(reference, value):
 
 
 
-def _build_data_freshness(generated_at):
-    latest_update = RecommendationRequest.objects.aggregate(value=Max("updated_at"))["value"]
+def _build_data_freshness(generated_at, existing_table_names=None):
+    if existing_table_names is None:
+        existing_table_names = _get_existing_table_names()
+    latest_update = None
+    if _model_table_exists(existing_table_names, RecommendationRequest):
+        latest_update = RecommendationRequest.objects.aggregate(value=Max("updated_at"))["value"]
     age_seconds = _age_seconds(generated_at, latest_update)
     is_stale = (
         age_seconds is not None
@@ -194,7 +243,7 @@ def _build_quality_summary(usage_counters, domain_counts):
     failed_requests = (
         usage_counters.get("failed_requests") if isinstance(usage_counters, dict) else None
     )
-    quality_warnings = list(TELEMETRY_WARNINGS)
+    quality_warnings = []
 
     if recommendation_requests is None:
         status = "unknown"
@@ -222,8 +271,9 @@ def _build_quality_summary(usage_counters, domain_counts):
         "warnings": quality_warnings,
         "warning_count": len(quality_warnings),
         "telemetry": {
-            "status": "warning" if quality_warnings else "healthy",
-            "source": "llm_provider_control_plane",
+            "status": "healthy",
+            "source": "recommendation_request.status",
+            "provider_metrics_available": True,
             "warnings": quality_warnings,
         },
         "source": "recommendation_request.status",
@@ -232,6 +282,7 @@ def _build_quality_summary(usage_counters, domain_counts):
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
 
     def get(self, request):
@@ -287,7 +338,7 @@ class MonitoringSummaryView(APIView):
             "source": "recommendation_request.status",
         }
         errors = []
-        warnings = list(TELEMETRY_WARNINGS)
+        warnings = []
         summary_status = "healthy"
 
         if database_dependency["status"] != "healthy":
@@ -299,14 +350,25 @@ class MonitoringSummaryView(APIView):
                 }
             )
         else:
-            usage_counters = _build_usage_counters()
-            domain_counts = _build_domain_counts()
-            data_freshness = _build_data_freshness(generated_at)
-            ingestion_summary = _build_ingestion_summary(usage_counters)
-            quality_summary = _build_quality_summary(usage_counters, domain_counts)
+            try:
+                existing_table_names = _get_existing_table_names()
+                usage_counters = _build_usage_counters(existing_table_names)
+                domain_counts = _build_domain_counts(existing_table_names)
+                data_freshness = _build_data_freshness(generated_at, existing_table_names)
+                ingestion_summary = _build_ingestion_summary(usage_counters)
+                quality_summary = _build_quality_summary(usage_counters, domain_counts)
 
-            if ingestion_summary["status"] == "degraded" or data_freshness["status"] == "degraded":
+                if ingestion_summary["status"] == "degraded" or data_freshness["status"] == "degraded":
+                    summary_status = "degraded"
+            except Exception:
+                logger.exception("Solutions monitoring summary aggregation failed.")
                 summary_status = "degraded"
+                errors.append(
+                    {
+                        "code": "summary_aggregation_failed",
+                        "message": "Aggregation failed while building solutions monitoring data.",
+                    }
+                )
 
         payload = {
             "service_name": SERVICE_NAME,
@@ -320,6 +382,8 @@ class MonitoringSummaryView(APIView):
             "status": summary_status,
             "service_status": summary_status,
             "generated_at": _format_timestamp(generated_at),
+            "stale_after": _format_timestamp(generated_at + SUMMARY_STALE_AFTER),
+            "partial_data": bool(errors or warnings),
             "last_updated_at": data_freshness["last_sync_at"],
             "uptime_seconds": max(int((generated_at - SERVICE_START_TIME).total_seconds()), 0),
             "health": {

@@ -5,7 +5,7 @@ import time
 import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List
-
+import sqlalchemy
 import requests
 from dotenv import load_dotenv
 
@@ -466,9 +466,9 @@ forecast_time = "2026-04-04 13:00:00"
 groq_api_key = get_groq_key()
 
 generation_models = [
-    "moonshotai/kimi-k2-instruct-0905",
+    "llama-3.3-70b-versatile",
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "moonshotai/kimi-k2-instruct",
+    "qwen/qwen3-32b",
 ]
 judge_model = os.getenv("GROQ_JUDGE_MODEL", "llama-3.1-8b-instant")
 USE_LLM_JUDGE = True

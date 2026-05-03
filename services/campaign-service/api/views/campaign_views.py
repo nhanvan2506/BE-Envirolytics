@@ -1,13 +1,17 @@
 from django.db.models import Count, Q
-from django.utils.dateparse import parse_datetime
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import generics
+from django.db import transaction
+from rest_framework import generics, status
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
+from ..access import visible_campaigns_for_user
 from ..audit import build_changes, build_instance_snapshot, log_audit_event
+from ..filter_validation import get_date_filter, get_datetime_filter, get_int_filter
 from ..models import AuditLog, Campaign
-from ..permissions import IsAdmin, IsAuthenticated, IsLocalGovernment, IsOwner
+from ..permissions import IsAdmin, IsAuthenticated, IsCampaignManagerOrAdmin, IsLocalGovernment, is_admin_user
 from ..serializers import AuditLogReadSerializer, CampaignListSerializer, CampaignSerializer
 
 
@@ -20,6 +24,13 @@ class CampaignPagination(PageNumberPagination):
     page_size_query_param = "page_size"  # Allow client to override: ?page_size=20
     max_page_size = 100  # Prevent abuse: max 100 items per page
     page_query_param = "page"  # Use ?page=1
+
+
+class AuditLogPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 100
+    page_query_param = "page"
 
 
 class CampaignListView(generics.ListAPIView):
@@ -57,7 +68,8 @@ class CampaignListView(generics.ListAPIView):
         """
         Build optimized queryset with all filters applied
         """
-        queryset = Campaign.objects.all()
+        user = self.request.user
+        queryset = visible_campaigns_for_user(user)
 
         # Annotate with activities count (avoids N+1 queries in serializer)
         queryset = queryset.annotate(
@@ -87,22 +99,18 @@ class CampaignListView(generics.ListAPIView):
             )
 
         # 3. Filter by region_id (location filter)
-        region_id = self.request.query_params.get("region_id", None)
-        if region_id:
-            try:
-                queryset = queryset.filter(region_id=int(region_id))
-            except (ValueError, TypeError):
-                pass  # Silently ignore invalid region_id
+        region_id = get_int_filter(self.request.query_params, "region_id")
+        if region_id is not None:
+            queryset = queryset.filter(region_id=region_id)
 
         # 4. Filter by categories (comma-separated, any match)
         # Example: ?categories=community,charity
         categories = self.request.query_params.get("categories", None)
         if categories:
             category_list = [
-                cat.strip() for cat in categories.split(",") if cat.strip()
+                category.strip() for category in categories.split(",") if category.strip()
             ]
             if category_list:
-                # Use OR logic: matches if campaign has ANY of the selected categories
                 category_query = Q()
                 for category in category_list:
                     category_query |= Q(categories=category)
@@ -110,18 +118,19 @@ class CampaignListView(generics.ListAPIView):
 
         # 5. Filter by date range
         # min_start_date: campaigns starting on or after this date
-        min_start_date = self.request.query_params.get("min_start_date", None)
+        min_start_date = get_date_filter(self.request.query_params, "min_start_date")
         if min_start_date:
             queryset = queryset.filter(start_at__gte=min_start_date)
 
         # max_end_date: campaigns ending on or before this date
-        max_end_date = self.request.query_params.get("max_end_date", None)
+        max_end_date = get_date_filter(self.request.query_params, "max_end_date")
         if max_end_date:
             queryset = queryset.filter(end_at__lte=max_end_date)
 
         # 6. Ordering/Sorting
         ordering = self.request.query_params.get("ordering", None)
-        if ordering:
+        allowed_ordering = {"created_at", "start_at", "end_at", "title", "activities_count"}
+        if ordering and ordering.lstrip("-") in allowed_ordering:
             queryset = queryset.order_by(ordering)
         else:
             # Default: newest first
@@ -164,7 +173,10 @@ class CampaignRetrieveUpdateDestroyView(generics.RetrieveUpdateDestroyAPIView):
 
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
-    permission_classes = [IsOwner]
+    permission_classes = [IsCampaignManagerOrAdmin]
+
+    def get_queryset(self):
+        return visible_campaigns_for_user(self.request.user)
 
     def perform_update(self, serializer):
         campaign = self.get_object()
@@ -198,9 +210,11 @@ class CampaignDetailView(generics.RetrieveAPIView):
     Anyone can view campaign details.
     """
 
-    queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
     permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return visible_campaigns_for_user(self.request.user)
 
 
 class AuditLogListView(generics.ListAPIView):
@@ -208,6 +222,7 @@ class AuditLogListView(generics.ListAPIView):
 
     serializer_class = AuditLogReadSerializer
     permission_classes = [IsAdmin]
+    pagination_class = AuditLogPagination
 
     def get_queryset(self):
         queryset = AuditLog.objects.all().order_by("-created_at")
@@ -233,16 +248,45 @@ class AuditLogListView(generics.ListAPIView):
         if target_id:
             queryset = queryset.filter(target_id=target_id)
 
-        created_from = params.get("created_from")
+        created_from = get_datetime_filter(params, "created_from")
         if created_from:
-            parsed_created_from = parse_datetime(created_from)
-            if parsed_created_from is not None:
-                queryset = queryset.filter(created_at__gte=parsed_created_from)
+            queryset = queryset.filter(created_at__gte=created_from)
 
-        created_to = params.get("created_to")
+        created_to = get_datetime_filter(params, "created_to")
         if created_to:
-            parsed_created_to = parse_datetime(created_to)
-            if parsed_created_to is not None:
-                queryset = queryset.filter(created_at__lte=parsed_created_to)
+            queryset = queryset.filter(created_at__lte=created_to)
 
         return queryset
+
+
+class CampaignStatusTransitionView(APIView):
+    permission_classes = [IsCampaignManagerOrAdmin]
+    throttle_scope = "campaign_write"
+
+    ALLOWED_TRANSITIONS = {
+        "draft": {"published"},
+        "published": {"cancelled", "completed"},
+    }
+
+    def post(self, request, pk, target_status):
+        with transaction.atomic():
+            campaign = Campaign.objects.select_for_update().filter(id=pk).first()
+            if campaign is None:
+                from rest_framework.exceptions import NotFound
+                raise NotFound("Campaign not found")
+            self.check_object_permissions(request, campaign)
+            if target_status not in self.ALLOWED_TRANSITIONS.get(campaign.status, set()):
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"status": "Unsupported campaign status transition."})
+            before_snapshot = build_instance_snapshot(campaign)
+            campaign.status = target_status
+            campaign.save(update_fields=["status", "updated_at"])
+            after_snapshot = build_instance_snapshot(campaign)
+        log_audit_event(
+            request=request,
+            action_code="campaign.status.transition",
+            target_entity="Campaign",
+            target_id=campaign.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+        return Response(CampaignSerializer(campaign, context={"request": request}).data, status=status.HTTP_200_OK)

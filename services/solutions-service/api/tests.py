@@ -1,9 +1,12 @@
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase, APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APITestCase, APIRequestFactory, force_authenticate
+from rest_framework_simplejwt.tokens import AccessToken
 
 from .models import (
     AuditLog,
@@ -23,7 +26,7 @@ from .views import (
 
 
 def build_user(user_id: str, role: str) -> SimpleNamespace:
-    return SimpleNamespace(id=user_id, role=role, is_authenticated=True)
+    return SimpleNamespace(id=user_id, pk=user_id, role=role, is_authenticated=True)
 
 
 class RecommendationGenerateViewTests(APITestCase):
@@ -263,6 +266,40 @@ class AuditAndMonitoringTests(APITestCase):
             "solutions.recommendation.generate.completed",
         )
 
+    @override_settings(MONITORING_SERVICE_TOKEN="service-token")
+    def test_monitoring_summary_accepts_service_token(self):
+        client = APIClient()
+
+        response = cast(
+            Any,
+            client.get(
+                "/api/solutions/admin/monitoring-summary/",
+                HTTP_AUTHORIZATION="Bearer service-token",
+            ),
+        )
+        response_data = cast(dict[str, Any], getattr(response, "data", {}))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response_data["service_name"], "solutions-service")
+
+    def test_monitoring_summary_accepts_admin_jwt(self):
+        token = AccessToken()
+        token["user_id"] = "admin-user"
+        token["role"] = "Admin"
+        client = APIClient()
+
+        response = cast(
+            Any,
+            client.get(
+                "/api/solutions/admin/monitoring-summary/",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            ),
+        )
+        response_data = cast(dict[str, Any], getattr(response, "data", {}))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response_data["service_name"], "solutions-service")
+
     def test_monitoring_summary_returns_usage_counters_for_admin(self):
         self.create_completed_request()
 
@@ -336,26 +373,51 @@ class AuditAndMonitoringTests(APITestCase):
             response_data["quality_summary"]["quality_flags_by_value"],
             {"COMPLETED": 1},
         )
-        self.assertEqual(response_data["quality_summary"]["warning_count"], 1)
-        self.assertEqual(
-            response_data["quality_summary"]["warnings"],
-            response_data["telemetry_warnings"],
-        )
+        self.assertEqual(response_data["quality_summary"]["warning_count"], 0)
+        self.assertEqual(response_data["quality_summary"]["warnings"], [])
         self.assertEqual(
             response_data["quality_summary"]["telemetry"],
             {
-                "status": "warning",
-                "source": "llm_provider_control_plane",
-                "warnings": response_data["telemetry_warnings"],
+                "status": "healthy",
+                "source": "recommendation_request.status",
+                "provider_metrics_available": True,
+                "warnings": [],
             },
         )
         self.assertEqual(response_data["quality_summary"]["source"], "recommendation_request.status")
-        self.assertEqual(
-            response_data["issues"],
-            {"errors": [], "warnings": response_data["telemetry_warnings"]},
-        )
+        self.assertEqual(response_data["issues"], {"errors": [], "warnings": []})
         self.assertTrue(response_data["generated_at"].endswith("Z"))
+        self.assertTrue(response_data["stale_after"].endswith("Z"))
+        self.assertFalse(response_data["partial_data"])
         self.assertTrue(response_data["last_updated_at"].endswith("Z"))
+
+    def test_monitoring_summary_returns_zero_counters_when_monitoring_tables_are_missing(self):
+        request = self.factory.get("/api/solutions/admin/monitoring-summary/")
+        force_authenticate(request, user=self.admin_user)
+
+        with patch("api.monitoring._get_existing_table_names", return_value=set()):
+            response = MonitoringSummaryView.as_view()(request)
+
+        response_data = cast(dict[str, Any], getattr(response, "data", {}))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response_data["status"], "healthy")
+        self.assertEqual(
+            response_data["usage_counters"],
+            {
+                "recommendation_requests": 0,
+                "completed_requests": 0,
+                "failed_requests": 0,
+                "stored_recommendation_cards": 0,
+            },
+        )
+        self.assertEqual(response_data["ingestion_summary"]["status"], "healthy")
+        self.assertEqual(response_data["ingestion_summary"]["total_records_ingested"], 0)
+        self.assertEqual(response_data["quality_summary"]["status"], "healthy")
+        self.assertNotIn(
+            "summary_aggregation_failed",
+            [issue["code"] for issue in response_data["issues"]["errors"]],
+        )
 
     def test_monitoring_summary_degrades_when_failed_requests_exist(self):
         RecommendationRequest.objects.create(
@@ -400,16 +462,14 @@ class AuditAndMonitoringTests(APITestCase):
             response_data["quality_summary"]["quality_flags_by_value"],
             {"FAILED": 1},
         )
-        self.assertEqual(response_data["quality_summary"]["warning_count"], 1)
-        self.assertEqual(
-            response_data["quality_summary"]["warnings"],
-            response_data["telemetry_warnings"],
-        )
+        self.assertEqual(response_data["quality_summary"]["warning_count"], 0)
+        self.assertEqual(response_data["quality_summary"]["warnings"], [])
         self.assertEqual(
             response_data["quality_summary"]["telemetry"],
             {
-                "status": "warning",
-                "source": "llm_provider_control_plane",
-                "warnings": response_data["telemetry_warnings"],
+                "status": "healthy",
+                "source": "recommendation_request.status",
+                "provider_metrics_available": True,
+                "warnings": [],
             },
         )

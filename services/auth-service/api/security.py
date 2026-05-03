@@ -1,3 +1,5 @@
+import ipaddress
+
 from django.conf import settings
 from django.db import OperationalError, ProgrammingError
 from django.http import HttpResponse
@@ -37,8 +39,9 @@ def build_cookie_settings():
         "samesite": "Lax",
         "path": "/",
     }
-    if not settings.DEBUG:
-        cookie_settings["domain"] = ".envirolytics.app"
+    auth_cookie_domain = getattr(settings, "AUTH_COOKIE_DOMAIN", None)
+    if auth_cookie_domain:
+        cookie_settings["domain"] = auth_cookie_domain
     return cookie_settings
 
 
@@ -71,23 +74,58 @@ def enforce_csrf(request):
 
 
 
-def should_enforce_csrf(request):
-    return request.method not in SAFE_METHODS
+def _configured_service_bearer_tokens():
+    tokens = {
+        str(token).strip()
+        for token in getattr(settings, "CSRF_TRUSTED_BEARER_TOKENS", [])
+        if str(token).strip()
+    }
+    monitoring_token = str(getattr(settings, "MONITORING_SERVICE_TOKEN", "")).strip()
+    if monitoring_token:
+        tokens.add(monitoring_token)
+    return tokens
 
+
+def _is_service_bearer_token(token):
+    token = str(token or "").strip()
+    if not token:
+        return False
+    return token in _configured_service_bearer_tokens()
+
+
+def should_enforce_csrf(request):
+    if request.method in SAFE_METHODS:
+        return False
+    authorization = request.META.get("HTTP_AUTHORIZATION", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and _is_service_bearer_token(token):
+        return False
+    return True
+
+
+
+def _is_trusted_proxy(remote_addr):
+    if not remote_addr:
+        return False
+    try:
+        remote_ip = ipaddress.ip_address(remote_addr.strip())
+    except ValueError:
+        return False
+    for cidr in getattr(settings, "TRUSTED_PROXY_CIDRS", []):
+        try:
+            if remote_ip in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def get_client_ip(request):
+    remote_addr = (request.META.get("REMOTE_ADDR") or "").strip()
     forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
-
-
-
-def build_avatar_url(user):
-    if user.avatar_key:
-        return f"{settings.MINIO_ENDPOINT_EXTERNAL}/{settings.MINIO_BUCKET_IAM}/{user.avatar_key}"
-    return None
+    if forwarded_for and _is_trusted_proxy(remote_addr):
+        return forwarded_for.split(",")[0].strip() or remote_addr or None
+    return remote_addr or None
 
 
 
@@ -106,13 +144,7 @@ def is_missing_user_session_table(error):
 
 def apply_token_claims(token, user, session=None):
     token[SESSION_CLAIM] = str(getattr(session, "session_key", uuid7()))
-    token["username"] = user.username
-    token["email"] = user.email
     token["role"] = user.role
-    token["first_name"] = user.first_name
-    token["last_name"] = user.last_name
-    token["avatar_url"] = build_avatar_url(user)
-    token["full_name"] = f"{user.first_name} {user.last_name}".strip()
 
 
 
@@ -180,13 +212,14 @@ def revoke_sessions(queryset):
 
 
 
-def revoke_prior_device_sessions(user_agent, ip_address):
+def revoke_prior_device_sessions(user, user_agent, ip_address):
     normalized_user_agent = (user_agent or "").strip()
     if not normalized_user_agent or not ip_address:
         return 0
 
     return revoke_sessions(
         UserSession.objects.filter(
+            user=user,
             user_agent=normalized_user_agent,
             ip_address=ip_address,
         )

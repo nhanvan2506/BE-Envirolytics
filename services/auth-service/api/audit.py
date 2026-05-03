@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Iterable
 from uuid import UUID
 
+from django.conf import settings
 from django.db import models
 from rest_framework.request import Request
 
 from shared.kafka_producer import publish_audit_log_event
 
 from .models import AuditLog
+from .security import get_client_ip as get_trusted_client_ip
 
 
 def normalize_audit_value(value: Any) -> Any:
@@ -26,6 +32,88 @@ def normalize_audit_value(value: Any) -> Any:
     if isinstance(value, (list, tuple, set)):
         return [normalize_audit_value(item) for item in value]
     return value
+
+REDACTED_VALUE = "[REDACTED]"
+AUDIT_MAX_DEPTH = 6
+AUDIT_MAX_KEYS = 80
+AUDIT_MAX_LIST_ITEMS = 40
+AUDIT_MAX_STRING_LENGTH = 512
+AUDIT_MAX_BYTES = 8192
+SENSITIVE_KEY_RE = re.compile(
+    r"(password|token|jwt|otp|authorization|cookie|username|user_name|email|e-mail|name|first_name|last_name|full_name|phone|phone_number|address|avatar|secret|credential|key)",
+    re.IGNORECASE,
+)
+
+
+def hash_audit_identifier(value: Any) -> str | None:
+    """Return a stable HMAC digest for identifiers that must not be stored raw."""
+    if value is None:
+        return None
+
+    normalized_value = str(value).strip().lower()
+    if not normalized_value:
+        return None
+
+    pepper = getattr(settings, "AUDIT_IDENTIFIER_HMAC_KEY", "") or settings.SECRET_KEY
+    digest = hmac.new(
+        str(pepper).encode("utf-8"),
+        normalized_value.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"hmac-sha256:{digest}"
+
+
+
+def redact_audit_payload(value: Any, *, depth: int = 0, key_count: list[int] | None = None) -> Any:
+    """Redact and bound audit payloads before storage or publication."""
+    if key_count is None:
+        key_count = [0]
+
+    if depth > AUDIT_MAX_DEPTH:
+        return "[TRUNCATED_DEPTH]"
+
+    if isinstance(value, dict):
+        redacted: dict[str, Any] = {}
+        for raw_key, raw_item in value.items():
+            key_count[0] += 1
+            if key_count[0] > AUDIT_MAX_KEYS:
+                redacted["_truncated"] = "key_limit_exceeded"
+                break
+            key = str(raw_key)[:128]
+            if SENSITIVE_KEY_RE.search(key):
+                redacted[key] = REDACTED_VALUE
+            else:
+                redacted[key] = redact_audit_payload(raw_item, depth=depth + 1, key_count=key_count)
+        return redacted
+
+    if isinstance(value, (list, tuple, set)):
+        items = list(value)[:AUDIT_MAX_LIST_ITEMS]
+        redacted_items = [
+            redact_audit_payload(item, depth=depth + 1, key_count=key_count)
+            for item in items
+        ]
+        if len(value) > AUDIT_MAX_LIST_ITEMS:
+            redacted_items.append("[TRUNCATED_LIST]")
+        return redacted_items
+
+    if isinstance(value, str):
+        if len(value) > AUDIT_MAX_STRING_LENGTH:
+            return f"{value[:AUDIT_MAX_STRING_LENGTH]}[TRUNCATED]"
+        return value
+
+    return value
+
+
+def bound_audit_payload(value: Any) -> Any:
+    """Ensure redacted audit payloads stay below the storage and Kafka size cap."""
+    redacted = redact_audit_payload(value)
+    encoded = json.dumps(redacted, default=str, separators=(",", ":")).encode("utf-8")
+    if len(encoded) <= AUDIT_MAX_BYTES:
+        return redacted
+    return {
+        "_truncated": "payload_size_limit_exceeded",
+        "original_size_bytes": len(encoded),
+    }
 
 
 def build_instance_snapshot(
@@ -68,23 +156,10 @@ def build_changes(before: dict[str, Any] | None, after: dict[str, Any] | None) -
 
 
 def get_client_ip(request: Request | None) -> str | None:
-    """Extract the client IP address from common proxy headers."""
+    """Extract the client IP address using trusted proxy settings."""
     if request is None:
         return None
-
-    forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip() or None
-
-    real_ip = request.META.get("HTTP_X_REAL_IP")
-    if real_ip:
-        return real_ip.strip() or None
-
-    remote_addr = request.META.get("REMOTE_ADDR")
-    if remote_addr:
-        return remote_addr.strip() or None
-
-    return None
+    return get_trusted_client_ip(request)
 
 
 def log_audit_event(
@@ -100,7 +175,7 @@ def log_audit_event(
     request_user = getattr(request, "user", None) if request is not None else None
     resolved_actor_id = actor_id or getattr(request_user, "id", None)
     normalized_target_id = normalize_audit_value(target_id)
-    normalized_changes = normalize_audit_value(changes_json or {})
+    normalized_changes = bound_audit_payload(normalize_audit_value(changes_json or {}))
 
     audit_log = AuditLog.objects.create(
         actor_id=resolved_actor_id,
@@ -119,7 +194,7 @@ def log_audit_event(
             "action_code": audit_log.action_code,
             "target_entity": audit_log.target_entity,
             "target_id": audit_log.target_id,
-            "changes_json": audit_log.changes_json or {},
+            "changes_json": bound_audit_payload(audit_log.changes_json or {}),
             "ip_address": audit_log.ip_address,
             "created_at": audit_log.created_at.isoformat(),
         },

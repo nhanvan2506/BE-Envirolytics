@@ -1,3 +1,4 @@
+from django.conf import settings
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
@@ -30,7 +31,9 @@ class CookieJWTAuthentication(JWTAuthentication):
         try:
             session = resolve_session_by_sid(validated_token.get(SESSION_CLAIM))
         except SessionSchemaUnavailable:
-            return (user, validated_token)
+            if getattr(settings, "ALLOW_SESSIONLESS_JWT_FALLBACK", False):
+                return (user, validated_token)
+            raise AuthenticationFailed("Session validation is unavailable")
 
         if session is None:
             raise AuthenticationFailed("Session is invalid or revoked")

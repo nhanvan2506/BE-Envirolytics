@@ -1,7 +1,10 @@
 # shellcheck shell=sh
-# Refresh auth analytics snapshot every 15 minutes
+# Refresh auth analytics snapshot every 15 minutes.
+# Clean expired security-sensitive auth records daily at 02:30 Asia/Ho_Chi_Minh during low DB traffic.
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TZ=Asia/Ho_Chi_Minh
 
 */15 * * * * . /app/.cron_env && cd /app && OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}" opentelemetry-instrument python manage.py refresh_auth_analytics_snapshot >> /proc/1/fd/1 2>&1
+30 2 * * * . /app/.cron_env && cd /app && OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}" opentelemetry-instrument python manage.py cleanup_expired_security_data >> /proc/1/fd/1 2>&1
 

@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env()
 env.read_env(BASE_DIR / ".env")
 
-SECRET_KEY = env("SECRET_KEY", default="")
+SECRET_KEY = env("SECRET_KEY")
 DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list(
     "ALLOWED_HOSTS",
@@ -174,6 +174,7 @@ SOLUTIONS_LLM_PROVIDER = env("SOLUTIONS_LLM_PROVIDER", default="groq")
 GROQ_API_KEY = env("GROQ_API_KEY", default="")
 GROQ_JUDGE_MODEL = env("GROQ_JUDGE_MODEL", default="llama-3.1-8b-instant")
 PROMETHEUS_URL = env("PROMETHEUS_URL", default="http://prometheus:9090")
+MONITORING_SERVICE_TOKEN = env("MONITORING_SERVICE_TOKEN", default="")
 KAFKA_ENABLED = env.bool("KAFKA_ENABLED", default=False)
 KAFKA_BOOTSTRAP_SERVERS = env("KAFKA_BOOTSTRAP_SERVERS", default="kafka:9092")
 KAFKA_AUDIT_TOPIC = env("KAFKA_AUDIT_TOPIC", default="audit-logs")

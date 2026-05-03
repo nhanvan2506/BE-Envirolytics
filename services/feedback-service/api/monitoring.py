@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import timedelta, timezone as datetime_timezone
 
@@ -8,8 +9,11 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .models import AuditLog, Attachment, Feedback, FeedbackComment, FeedbackLike
 from .permissions import IsAdmin
+
+logger = logging.getLogger(__name__)
 
 SERVICE_NAME = "feedback-service"
 SERVICE_DOMAIN = "feedback"
@@ -63,11 +67,13 @@ def _get_database_dependency():
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             cursor.fetchone()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Database dependency health check failed.")
         return {
             "status": "unhealthy",
             "latency_ms": None,
-            "error": str(exc),
+            "error": "database_health_check_failed",
+            "message": "Database dependency is unavailable.",
         }
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
@@ -86,7 +92,6 @@ def _get_object_storage_dependency():
         return {
             "status": "unknown",
             "configured": False,
-            "bucket_name": bucket_name,
             "telemetry_source": "configuration_only",
         }
 
@@ -96,14 +101,15 @@ def _get_object_storage_dependency():
 
         s3_client = get_s3_client()
         s3_client.head_bucket(Bucket=bucket_name)
-    except Exception as exc:
+    except Exception:
+        logger.exception("Object storage dependency health check failed.")
         latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
         return {
             "status": "unhealthy",
             "configured": True,
-            "bucket_name": bucket_name,
             "latency_ms": latency_ms,
-            "error": str(exc),
+            "error": "object_storage_health_check_failed",
+            "message": "Object storage dependency is unavailable.",
             "telemetry_source": "head_bucket_probe",
         }
 
@@ -111,7 +117,6 @@ def _get_object_storage_dependency():
     return {
         "status": "healthy",
         "configured": True,
-        "bucket_name": bucket_name,
         "latency_ms": latency_ms,
         "telemetry_source": "head_bucket_probe",
     }
@@ -671,6 +676,7 @@ def _build_monitoring_sections(generated_at):
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
 
     def get(self, request):
@@ -708,12 +714,13 @@ class MonitoringSummaryView(APIView):
                 last_updated_at = monitoring_sections["last_updated_at"]
                 if data_quality["status"] == "degraded":
                     summary_status = "degraded"
-            except Exception as exc:
+            except Exception:
+                logger.exception("Monitoring summary aggregation failed.")
                 summary_status = "degraded"
                 errors.append(
                     {
                         "code": "summary_aggregation_failed",
-                        "message": str(exc),
+                        "message": "Monitoring summary aggregation failed.",
                     }
                 )
 

@@ -4,12 +4,37 @@ from rest_framework import permissions
 
 logger = logging.getLogger(__name__)
 CANONICAL_ADMIN_ROLE = "admin"
+CANONICAL_CITIZEN_ROLE = "citizen"
+CANONICAL_LOCAL_GOVERNMENT_ROLE = "localgovernment"
+STORED_CITIZEN_ROLE = "civilian"
+STORED_LOCAL_GOVERNMENT_ROLE = "local_government"
+ROLE_ALIASES = {
+    "admin": CANONICAL_ADMIN_ROLE,
+    "civilian": CANONICAL_CITIZEN_ROLE,
+    "citizen": CANONICAL_CITIZEN_ROLE,
+    "localgovernment": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+    "local_government": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+}
+STORED_ROLE_BY_CANONICAL_ROLE = {
+    CANONICAL_ADMIN_ROLE: "admin",
+    CANONICAL_CITIZEN_ROLE: STORED_CITIZEN_ROLE,
+    CANONICAL_LOCAL_GOVERNMENT_ROLE: STORED_LOCAL_GOVERNMENT_ROLE,
+}
 
 
 def normalize_role_name(role):
     if role is None:
         return None
-    return str(role).strip().casefold()
+    normalized = str(role).strip().casefold()
+    compact = normalized.replace("_", "")
+    return ROLE_ALIASES.get(normalized) or ROLE_ALIASES.get(compact) or compact
+
+
+def normalize_author_role(role):
+    normalized_role = normalize_role_name(role)
+    if normalized_role is None:
+        return STORED_CITIZEN_ROLE
+    return STORED_ROLE_BY_CANONICAL_ROLE.get(normalized_role, STORED_CITIZEN_ROLE)
 
 
 
@@ -87,7 +112,7 @@ class IsLocalGovernment(permissions.BasePermission):
             )
             return False
 
-        if role != "LocalGovernment":
+        if normalize_role_name(role) != CANONICAL_LOCAL_GOVERNMENT_ROLE:
             logger.warning(
                 f"IsLocalGovernment permission DENIED for user {user_id}: "
                 f"Required role: 'LocalGovernment', Got role: '{role}'. "
@@ -161,7 +186,7 @@ class IsCivilian(permissions.BasePermission):
             )
             return False
 
-        if role != "Civilian":
+        if normalize_role_name(role) != CANONICAL_CITIZEN_ROLE:
             logger.warning(
                 f"IsCivilian permission DENIED for user {user_id}: "
                 f"Required role: 'Civilian', Got role: '{role}'. "

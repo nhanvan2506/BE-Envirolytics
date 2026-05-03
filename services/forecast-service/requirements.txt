@@ -1,3 +1,6 @@
+# Use PyTorch CPU wheels by default to keep Docker/CI builds from pulling CUDA runtime packages.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 aiohappyeyeballs==2.6.1
 aiohttp==3.13.3
 aiosignal==1.4.0
@@ -21,6 +24,7 @@ cycler==0.12.1
 Django==5.1.2
 django-celery-beat==2.9.0
 django-cors-headers==4.4.0
+django-prometheus
 django-timezone-field==7.2.1
 djangorestframework==3.16.1
 eccodes==2.46.0

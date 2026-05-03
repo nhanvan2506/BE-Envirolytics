@@ -40,6 +40,9 @@ class IsOwnerOrAdmin(permissions.BasePermission):
     - Regular User: Can only view or edit their own account.
     """
 
+    def has_permission(self, request, view):
+        return bool(getattr(request.user, "is_authenticated", False))
+
     def has_object_permission(self, request, view, obj):
         if is_admin_user(getattr(request, "user", None)):
             return True

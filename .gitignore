@@ -13,6 +13,13 @@ __pycache__/
 
 # Logs
 *.log
+logs.txt
+
+# Local-only runtime artifacts
+cookies.txt
+nginx/certs/*.pem
+.cron_env
+services/auth-service/.cron_env
 
 # Databases
 db.sqlite3

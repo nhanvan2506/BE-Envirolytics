@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/migrate [--build] [--restart] SERVICE...
+
+Run Django migrations for one or more backend services without tearing down the
+local Docker Compose stack.
+
+Options:
+  --build       Build the migration service image before running migrations.
+  --restart     Recreate the matching app service after migrations complete.
+  -h, --help    Show this help text.
+
+Service aliases:
+  auth          -> auth-migrate
+  campaign      -> campaign-migrate
+  forecast      -> forecast-migrate
+  feedback      -> feedback-migrate
+  weather       -> weather-migrate
+
+Examples:
+  ./scripts/migrate auth
+  ./scripts/migrate weather-service --restart
+
+Notes:
+  - The matching database service is started first and existing volumes are kept.
+  - Stale stopped migration containers are removed before rerunning migrations.
+  - This script never runs docker compose down or docker prune.
+EOF
+}
+
+build=false
+restart=false
+services=()
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --build)
+            build=true
+            ;;
+        --restart)
+            restart=true
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                services+=("$1")
+                shift
+            done
+            break
+            ;;
+        -*)
+            die "Unknown option: $1"
+            ;;
+        *)
+            services+=("$1")
+            ;;
+    esac
+    shift
+done
+
+if [ "${#services[@]}" -eq 0 ]; then
+    show_help
+    exit 1
+fi
+
+for requested_service in "${services[@]}"; do
+    case "$requested_service" in
+        solutions|solutions-service|solutions-migrate)
+            echo "Skipping migrations for solutions-service: it currently runs without a database or migrations."
+            continue
+            ;;
+    esac
+
+    migrate_service="$(migration_service_for "$requested_service")" || die "No migration service mapping for: $requested_service"
+    db_service="$(database_service_for "$requested_service")" || die "No database service mapping for: $requested_service"
+    app_service="$(app_service_for "$requested_service")"
+
+    echo "Starting database dependency: $db_service"
+    compose up -d "$db_service"
+
+    echo "Removing stale stopped migration container if it exists: $migrate_service"
+    compose rm -f -s "$migrate_service" >/dev/null 2>&1 || true
+
+    if [ "$build" = true ]; then
+        echo "Building migration image: $migrate_service"
+        compose build "$migrate_service"
+    fi
+
+    echo "Running migrations with service: $migrate_service"
+    compose run --rm "$migrate_service"
+
+    if [ "$restart" = true ]; then
+        echo "Recreating app service after migrations: $app_service"
+        compose up -d --no-deps --force-recreate "$app_service"
+    fi
+done

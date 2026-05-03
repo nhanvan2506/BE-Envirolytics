@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/rebuild [SERVICE...]
+
+Rebuild images and recreate containers without running docker compose down.
+When SERVICE is omitted, rebuild and recreate the whole stack.
+
+Examples:
+  ./scripts/rebuild auth-service
+  ./scripts/rebuild forecast-celery-worker
+  ./scripts/rebuild
+
+Notes:
+  - Use this after Dockerfile or requirements changes.
+  - For normal source code changes mounted into containers, ./scripts/restart is
+    usually faster.
+EOF
+}
+
+services=()
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                services+=("$(normalize_service "$1")")
+                shift
+            done
+            break
+            ;;
+        -*)
+            die "Unknown option: $1"
+            ;;
+        *)
+            services+=("$(normalize_service "$1")")
+            ;;
+    esac
+    shift
+done
+
+if [ "${#services[@]}" -eq 0 ]; then
+    echo "Rebuilding all services without docker compose down..."
+    compose build
+    compose up -d --force-recreate
+    exit 0
+fi
+
+echo "Rebuilding target services: ${services[*]}"
+compose build "${services[@]}"
+
+echo "Recreating target services without dependencies: ${services[*]}"
+compose up -d --no-deps --force-recreate "${services[@]}"

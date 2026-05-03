@@ -4,12 +4,23 @@ from rest_framework import permissions
 
 logger = logging.getLogger(__name__)
 CANONICAL_ADMIN_ROLE = "admin"
+CANONICAL_CITIZEN_ROLE = "citizen"
+CANONICAL_LOCAL_GOVERNMENT_ROLE = "localgovernment"
+ROLE_ALIASES = {
+    "admin": CANONICAL_ADMIN_ROLE,
+    "civilian": CANONICAL_CITIZEN_ROLE,
+    "citizen": CANONICAL_CITIZEN_ROLE,
+    "localgovernment": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+    "local_government": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+}
 
 
 def normalize_role_name(role):
     if role is None:
         return None
-    return str(role).strip().casefold()
+    normalized = str(role).strip().casefold()
+    compact = normalized.replace("_", "")
+    return ROLE_ALIASES.get(normalized) or ROLE_ALIASES.get(compact) or compact
 
 
 
@@ -76,7 +87,8 @@ class IsLocalGovernment(permissions.BasePermission):
             )
             return False
 
-        if role != "LocalGovernment":
+        normalized_role = normalize_role_name(role)
+        if normalized_role != CANONICAL_LOCAL_GOVERNMENT_ROLE:
             logger.warning(
                 f"IsLocalGovernment permission DENIED for user {user_id}: "
                 f"Required role: 'LocalGovernment', Got role: '{role}'. "
@@ -90,77 +102,31 @@ class IsLocalGovernment(permissions.BasePermission):
 
 
 class IsOwner(permissions.BasePermission):
-    """
-    Allows access only to users with the 'Owner' role.
-    """
+    """Legacy object-owner permission. No role fallback."""
 
     def has_permission(self, request, view):
-        if not hasattr(request, "user") or not request.user:
-            logger.warning(
-                f"IsOwner permission denied: No user in request. "
-                f"View: {view.__class__.__name__}"
-            )
-            return False
+        return bool(
+            hasattr(request, "user")
+            and request.user
+            and getattr(request.user, "is_authenticated", False)
+        )
 
-        is_authenticated = getattr(request.user, "is_authenticated", False)
-        role = getattr(request.user, "role", None)
-        user_id = getattr(request.user, "id", "unknown")
-
-        if not is_authenticated:
-            logger.warning(
-                f"IsOwner permission denied: User not authenticated. "
-                f"User ID: {user_id}, View: {view.__class__.__name__}"
-            )
-            return False
-
-        if role != "Owner":
-            logger.warning(
-                f"IsOwner permission DENIED for user {user_id}: "
-                f"Required role: 'Owner', Got role: '{role}'. "
-                f"View: {view.__class__.__name__}, Method: {request.method}, "
-                f"Path: {request.path}"
-            )
-            return False
-
-        logger.info(f"IsOwner permission granted for user {user_id}")
-        return True
+    def has_object_permission(self, request, view, obj):
+        if is_admin_user(request.user):
+            return True
+        obj_user_id = getattr(obj, "owner_id", None) or getattr(obj, "user_id", None)
+        return obj_user_id == getattr(request.user, "id", None)
 
 
 class IsCivilian(permissions.BasePermission):
-    """
-    Allows access only to users with the 'Civilian' role.
-    """
+    """Allow authenticated citizen role variants."""
 
     def has_permission(self, request, view):
         if not hasattr(request, "user") or not request.user:
-            logger.warning(
-                f"IsCivilian permission denied: No user in request. "
-                f"View: {view.__class__.__name__}"
-            )
             return False
-
-        is_authenticated = getattr(request.user, "is_authenticated", False)
-        role = getattr(request.user, "role", None)
-        user_id = getattr(request.user, "id", "unknown")
-
-        if not is_authenticated:
-            logger.warning(
-                f"IsCivilian permission denied: User not authenticated. "
-                f"User ID: {user_id}, View: {view.__class__.__name__}"
-            )
+        if not getattr(request.user, "is_authenticated", False):
             return False
-
-        if role != "Civilian":
-            logger.warning(
-                f"IsCivilian permission DENIED for user {user_id}: "
-                f"Required role: 'Civilian', Got role: '{role}'. "
-                f"View: {view.__class__.__name__}, Method: {request.method}, "
-                f"Path: {request.path}"
-            )
-            return False
-
-        logger.info(f"IsCivilian permission granted for user {user_id}")
-        return True
+        return normalize_role_name(getattr(request.user, "role", None)) == CANONICAL_CITIZEN_ROLE
 
 
 class IsOwnerOrAdmin(permissions.BasePermission):
@@ -229,6 +195,24 @@ class IsOwnerOrAdmin(permissions.BasePermission):
             )
 
         return is_owner
+
+
+class IsCampaignManagerOrAdmin(permissions.BasePermission):
+    """Allow admins or the campaign creator to update/delete a campaign."""
+
+    def has_permission(self, request, view):
+        return bool(
+            hasattr(request, "user")
+            and request.user
+            and getattr(request.user, "is_authenticated", False)
+        )
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        if is_admin_user(request.user):
+            return True
+        return getattr(obj, "creator_gov_id", None) == getattr(request.user, "id", None)
 
 
 class IsAuthenticated(permissions.BasePermission):

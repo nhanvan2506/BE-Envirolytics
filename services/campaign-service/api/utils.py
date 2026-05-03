@@ -1,6 +1,9 @@
 import hashlib
 import logging
 import os
+import re
+import uuid
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import ClientError
@@ -13,8 +16,8 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 MINIO_ENDPOINT_INTERNAL = settings.MINIO_ENDPOINT_INTERNAL
 MINIO_ENDPOINT_EXTERNAL = settings.MINIO_ENDPOINT_EXTERNAL
-MINIO_ACCESS_KEY = settings.MINIO_ROOT_USER
-MINIO_SECRET_KEY = settings.MINIO_ROOT_PASSWORD
+MINIO_ACCESS_KEY = settings.MINIO_ACCESS_KEY
+MINIO_SECRET_KEY = settings.MINIO_SECRET_KEY
 MINIO_BUCKET_CAMPAIGN = settings.MINIO_BUCKET_CAMPAIGN
 
 
@@ -31,7 +34,37 @@ def get_s3_client():
     )
 
 
-def generate_file_url(file_key, is_deleted=False):
+def _build_content_disposition(filename=None):
+    if not filename:
+        return "attachment"
+    safe_filename = str(filename).replace("\\", "/")
+    safe_filename = os.path.basename(safe_filename).replace('"', "_")
+    safe_filename = re.sub(r"[\r\n]+", "_", safe_filename)
+    safe_filename = "".join(char if char.isprintable() else "_" for char in safe_filename)
+    if not safe_filename:
+        return "attachment"
+    ascii_filename = safe_filename.encode("ascii", "ignore").decode("ascii") or "download"
+    encoded_filename = quote(safe_filename)
+    return f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}'
+
+
+def generate_presigned_download_url(file_key, filename=None, ttl_seconds=None):
+    if not file_key:
+        return None
+    expires_in = ttl_seconds or getattr(settings, "CAMPAIGN_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS", 300)
+    s3_client = get_s3_client()
+    return s3_client.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": MINIO_BUCKET_CAMPAIGN,
+            "Key": file_key,
+            "ResponseContentDisposition": _build_content_disposition(filename),
+        },
+        ExpiresIn=expires_in,
+    )
+
+
+def generate_file_url(file_key, is_deleted=False, filename=None):
     """
     Generate full S3 URL for a file.
 
@@ -63,7 +96,7 @@ def calculate_file_hash(file):
     return file_hash
 
 
-def upload_file_to_s3(file, file_key, content_type=None):
+def upload_file_to_s3(file, file_key, content_type=None, filename=None):
     """
     Upload a file to MinIO S3.
 
@@ -71,13 +104,14 @@ def upload_file_to_s3(file, file_key, content_type=None):
         file: A file-like object to upload
         file_key: The S3 object key (path) for the file
         content_type: Optional MIME type for the file
+        filename: Optional download filename for Content-Disposition
 
     Returns:
         The response from the S3 upload operation
     """
     s3_client = get_s3_client()
 
-    extra_args = {}
+    extra_args = {"ContentDisposition": _build_content_disposition(filename)}
     if content_type:
         extra_args["ContentType"] = content_type
 
@@ -112,10 +146,10 @@ def delete_file_from_s3(file_key):
         return response
     except ClientError as e:
         # Log detailed error but re-raise for caller to handle
-        logger.error(f"S3 Delete Error for key {file_key}: {e}")
+        logger.error("S3 delete failed for attachment object")
         raise e
     except Exception as e:
-        logger.error(f"Unexpected error deleting S3 key {file_key}: {e}")
+        logger.error("Unexpected S3 delete failure for attachment object")
         raise e
 
 
@@ -139,25 +173,27 @@ def generate_file_key(
     Returns:
         A file key string
     """
-    sanitized_filename = os.path.basename(filename)
+    sanitized_filename = os.path.basename(str(filename)).replace("\\", "_")
+    sanitized_filename = "".join(char if char.isprintable() and char not in "\r\n" else "_" for char in sanitized_filename) or "attachment"
+    unique_filename = f"{uuid.uuid4().hex}-{sanitized_filename}"
     owner_id_str = str(owner_id)
     campaign_id_str = str(campaign_id) if campaign_id else None
     activity_id_str = str(activity_id) if activity_id else None
 
     if owner_type == "campaign":
-        return f"{owner_id_str}/{sanitized_filename}"
+        return f"{owner_id_str}/{unique_filename}"
 
     if owner_type == "activity":
         if not campaign_id_str:
             raise ValueError("campaign_id is required for activity attachments")
-        return f"{campaign_id_str}/{owner_id_str}/{sanitized_filename}"
+        return f"{campaign_id_str}/{owner_id_str}/{unique_filename}"
 
     if owner_type == "participant":
         if not campaign_id_str or not activity_id_str:
             raise ValueError(
                 "campaign_id and activity_id are required for participant attachments"
             )
-        return f"{campaign_id_str}/{activity_id_str}/{owner_id_str}/{sanitized_filename}"
+        return f"{campaign_id_str}/{activity_id_str}/{owner_id_str}/{unique_filename}"
 
     raise ValueError(f"Unsupported owner_type: {owner_type}")
 

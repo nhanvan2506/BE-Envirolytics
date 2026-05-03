@@ -9,7 +9,7 @@ services:
         environment:
             POSTGRES_DB: ${AUTH_DB_NAME:-auth_db}
             POSTGRES_USER: ${AUTH_DB_USER:-auth_user}
-            POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in local shell or env file before running compose}
         volumes:
             - auth_db_data:/var/lib/postgresql/data
         networks:
@@ -34,7 +34,7 @@ services:
         environment:
             POSTGRES_DB: ${CAMPAIGN_DB_NAME:-campaign_db}
             POSTGRES_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-            POSTGRES_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+            POSTGRES_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
         volumes:
             - campaign_db_data:/var/lib/postgresql/data
         networks:
@@ -59,7 +59,7 @@ services:
         environment:
             POSTGRES_DB: ${FORECAST_DB_NAME:-forecast_db}
             POSTGRES_USER: ${FORECAST_DB_USER:-forecast_user}
-            POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            POSTGRES_PASSWORD: ${FORECAST_DB_PASSWORD:?Set FORECAST_DB_PASSWORD in local shell or env file before running compose}
         volumes:
             - forecast_db_data:/var/lib/postgresql/data
         networks:
@@ -84,7 +84,7 @@ services:
         environment:
             POSTGRES_DB: ${FEEDBACK_DB_NAME:-feedback_db}
             POSTGRES_USER: ${FEEDBACK_DB_USER:-feedback_user}
-            POSTGRES_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+            POSTGRES_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
         volumes:
             - feedback_db_data:/var/lib/postgresql/data
         networks:
@@ -109,7 +109,7 @@ services:
         environment:
             POSTGRES_DB: ${WEATHER_DB_NAME:-weather}
             POSTGRES_USER: ${WEATHER_DB_USER:-postgres}
-            POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+            POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
         volumes:
             - weather_db_data:/var/lib/postgresql/data
         networks:
@@ -127,29 +127,31 @@ services:
             retries: 5
 
     # --- SOLUTIONS DATABASE ---
-    solutions-db:
-        image: postgres:17-alpine
-        container_name: solutions-db
-        restart: unless-stopped
-        environment:
-            POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
-            POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
-        volumes:
-            - solutions_db_data:/var/lib/postgresql/data
-        networks:
-            - app-network
-        ports:
-            - '5437:5432'
-        healthcheck:
-            test:
-                [
-                    'CMD-SHELL',
-                    'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
-                ]
-            interval: 5s
-            timeout: 5s
-            retries: 5
+    # Temporarily disabled: solutions-service currently runs without a database or migrations.
+    # Re-enable this block together with solutions-migrate and the solutions-service DB env/depends_on entries.
+    # solutions-db:
+    #     image: postgres:17-alpine
+    #     container_name: solutions-db
+    #     restart: unless-stopped
+    #     environment:
+    #         POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
+    #         POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+    #         POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+    #     volumes:
+    #         - solutions_db_data:/var/lib/postgresql/data
+    #     networks:
+    #         - app-network
+    #     ports:
+    #         - '5437:5432'
+    #     healthcheck:
+    #         test:
+    #             [
+    #                 'CMD-SHELL',
+    #                 'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
+    #             ]
+    #         interval: 5s
+    #         timeout: 5s
+    #         retries: 5
 
     # --- KAFKA (KRaft mode, no Zookeeper) ---
     kafka:
@@ -200,18 +202,22 @@ services:
         restart: 'no'
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${AUTH_DB_NAME:-auth_db}
             DB_USER: ${AUTH_DB_USER:-auth_user}
-            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: auth-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: iam
+            MINIO_ACCESS_KEY: ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            MINIO_SECRET_KEY: ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_IAM: iam
+            SERVICE_CONTROL_REDIS_URL: ${AUTH_SERVICE_CONTROL_REDIS_URL:-redis://auth-redis:6379/0}
+            REDIS_CACHE_URL: ${AUTH_REDIS_CACHE_URL:-redis://auth-redis:6379/1}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/auth-service:/app
             - ./shared:/app/shared
@@ -230,19 +236,23 @@ services:
         container_name: campaign-migrate
         restart: 'no'
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
             DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: campaign
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            CAMPAIGN_MINIO_SECRET_KEY: ${CAMPAIGN_MINIO_SECRET_KEY:?Set CAMPAIGN_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_CAMPAIGN: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/campaign-service:/app
             - ./shared:/app/shared
@@ -262,11 +272,11 @@ services:
         restart: 'no'
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
             DB_USER: ${FORECAST_DB_USER:-forecast_user}
-            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:?Set FORECAST_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: forecast-db
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
@@ -278,10 +288,6 @@ services:
         depends_on:
             forecast-db:
                 condition: service_healthy
-            kafka:
-                condition: service_healthy
-            nifi:
-                condition: service_started
         networks:
             - app-network
         command: /app/start-migrate.sh
@@ -295,18 +301,21 @@ services:
         restart: 'no'
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
             DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
-            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: feedback
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            FEEDBACK_MINIO_SECRET_KEY: ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_FEEDBACK: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/feedback-service:/app
             - ./shared:/app/shared
@@ -325,20 +334,23 @@ services:
         container_name: weather-migrate
         restart: 'no'
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${WEATHER_DB_NAME:-weather}
             DB_USER: ${WEATHER_DB_USER:-postgres}
-            DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
             MINIO_BUCKET_NAME: weather
-            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:?Set WEATHER_INGEST_API_KEY in local shell or env file before running compose}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
         volumes:
             - ./services/weather-service:/app
             - ./shared:/app/shared
@@ -350,35 +362,37 @@ services:
         command: /app/start-migrate.sh
 
     # --- SOLUTIONS MIGRATION SERVICE ---
-    solutions-migrate:
-        build:
-            context: .
-            dockerfile: ./services/solutions-service/Dockerfile
-        container_name: solutions-migrate
-        restart: 'no'
-        environment:
-            DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-            DB_ENGINE: django.db.backends.postgresql
-            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
-            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
-            DB_HOST: solutions-db
-            DB_PORT: 5432
-            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
-            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
-            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
-            GROQ_API_KEY: ${GROQ_API_KEY:-}
-            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
-        volumes:
-            - ./services/solutions-service:/app
-            - ./shared:/app/shared
-        depends_on:
-            solutions-db:
-                condition: service_healthy
-        networks:
-            - app-network
-        command: /app/start-migrate.sh
+    # Temporarily disabled: solutions-service currently runs without a database or migrations.
+    # Re-enable this block together with solutions-db and the solutions-service DB env/depends_on entries.
+    # solutions-migrate:
+    #     build:
+    #         context: .
+    #         dockerfile: ./services/solutions-service/Dockerfile
+    #     container_name: solutions-migrate
+    #     restart: 'no'
+    #     environment:
+    #         DEBUG: ${DEBUG:-True}
+    #         SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+    #         DB_ENGINE: django.db.backends.postgresql
+    #         DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+    #         DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+    #         DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+    #         DB_HOST: solutions-db
+    #         DB_PORT: 5432
+    #         FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+    #         SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+    #         SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+    #         GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in local shell or env file when SOLUTIONS_LLM_PROVIDER is groq}
+    #         GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+    #     volumes:
+    #         - ./services/solutions-service:/app
+    #         - ./shared:/app/shared
+    #     depends_on:
+    #         solutions-db:
+    #             condition: service_healthy
+    #     networks:
+    #         - app-network
+    #     command: /app/start-migrate.sh
 
     # ==========================================
     # APP SERVICES (App Server ONLY - no migrations)
@@ -391,48 +405,71 @@ services:
             dockerfile: ./services/auth-service/Dockerfile
         container_name: auth-service
         restart: on-failure
-        env_file:
-            - ./.env
-            - ./services/auth-service/.env
         environment:
             APP_PORT: 8000
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}}
+            ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-localhost,127.0.0.1,auth-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${AUTH_DB_NAME:-auth_db}
             DB_USER: ${AUTH_DB_USER:-auth_user}
-            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: auth-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: iam
+            MINIO_ACCESS_KEY: ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            MINIO_SECRET_KEY: ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_IAM: iam
+            REDIS_CACHE_URL: ${AUTH_REDIS_CACHE_URL:-redis://auth-redis:6379/1}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
             KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
+            SERVICE_CONTROL_REDIS_URL: ${AUTH_SERVICE_CONTROL_REDIS_URL:-redis://auth-redis:6379/0}
+            SERVICE_CONTROL_SERVICE_NAME: auth-service
             OTEL_SERVICE_NAME: auth-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
             OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: /app/start.sh
         volumes:
             - ./services/auth-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             auth-db:
                 condition: service_healthy
             auth-migrate:
                 condition: service_completed_successfully
+            auth-redis:
+                condition: service_healthy
             kafka:
                 condition: service_healthy
         networks:
             - app-network
+
+    auth-redis:
+        image: redis:7-alpine
+        container_name: auth-redis
+        restart: unless-stopped
+        volumes:
+            - auth_redis_data:/data
+        networks:
+            - app-network
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 10s
+            timeout: 5s
+            retries: 5
 
     auth-audit-consumer:
         build:
@@ -443,21 +480,25 @@ services:
         environment:
             APP_PORT: 8000
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-localhost,127.0.0.1,auth-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${AUTH_DB_NAME:-auth_db}
             DB_USER: ${AUTH_DB_USER:-auth_user}
-            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: auth-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: iam
+            MINIO_ACCESS_KEY: ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            MINIO_SECRET_KEY: ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_IAM: iam
+            REDIS_CACHE_URL: ${AUTH_REDIS_CACHE_URL:-redis://auth-redis:6379/1}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
@@ -467,9 +508,10 @@ services:
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
             OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
-        command: python manage.py consume_audit_logs
+        command: sh -c "exec /usr/local/bin/python manage.py consume_audit_logs"
         volumes:
             - ./services/auth-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             auth-db:
@@ -490,21 +532,25 @@ services:
         environment:
             APP_PORT: 8000
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-localhost,127.0.0.1,auth-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${AUTH_DB_NAME:-auth_db}
             DB_USER: ${AUTH_DB_USER:-auth_user}
-            DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_password}
+            DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: auth-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: http://minio:9000
             MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: iam
+            MINIO_ACCESS_KEY: ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            MINIO_SECRET_KEY: ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_IAM: iam
+            REDIS_CACHE_URL: ${AUTH_REDIS_CACHE_URL:-redis://auth-redis:6379/1}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
@@ -526,6 +572,7 @@ services:
             "
         volumes:
             - ./services/auth-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             auth-db:
@@ -545,24 +592,29 @@ services:
         container_name: campaign-service
         restart: on-failure
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             APP_PORT: 8001
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             ALLOWED_HOSTS: ${CAMPAIGN_ALLOWED_HOSTS:-localhost,127.0.0.1,campaign-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${CAMPAIGN_DB_NAME:-campaign_db}
             DB_USER: ${CAMPAIGN_DB_USER:-campaign_user}
-            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:-campaign_password}
+            DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: campaign
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            CAMPAIGN_MINIO_SECRET_KEY: ${CAMPAIGN_MINIO_SECRET_KEY:?Set CAMPAIGN_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_CAMPAIGN: ${MINIO_BUCKET_CAMPAIGN:-campaign}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_CAMPAIGN:-campaign}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: campaign-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -570,6 +622,7 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/campaign-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             campaign-db:
@@ -591,12 +644,12 @@ services:
         environment:
             APP_PORT: 8002
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             ALLOWED_HOSTS: ${FORECAST_ALLOWED_HOSTS:-localhost,127.0.0.1,forecast-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
             DB_USER: ${FORECAST_DB_USER:-forecast_user}
-            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:?Set FORECAST_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: forecast-db
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
@@ -609,6 +662,7 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
             - ./services/forecast-service/models:/app/models
         depends_on:
@@ -648,11 +702,11 @@ services:
         command: python -m celery -A config worker --loglevel=info
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
             DB_USER: ${FORECAST_DB_USER:-forecast_user}
-            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:?Set FORECAST_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: forecast-db
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
@@ -664,6 +718,7 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
             - ./services/forecast-service/models:/app/models
         depends_on:
@@ -689,11 +744,11 @@ services:
         command: python -m celery -A config beat --loglevel=info
         environment:
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FORECAST_DB_NAME:-forecast_db}
             DB_USER: ${FORECAST_DB_USER:-forecast_user}
-            DB_PASSWORD: ${FORECAST_DB_PASSWORD:-forecast_password}
+            DB_PASSWORD: ${FORECAST_DB_PASSWORD:?Set FORECAST_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: forecast-db
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
@@ -705,6 +760,7 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
             - ./services/forecast-service/models:/app/models
         depends_on:
@@ -731,21 +787,29 @@ services:
         environment:
             APP_PORT: 8003
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}}
+            ALLOWED_HOSTS: ${FEEDBACK_ALLOWED_HOSTS:-localhost,127.0.0.1,feedback-service}
+            CORS_ALLOWED_ORIGINS: ${FEEDBACK_CORS_ALLOWED_ORIGINS:-http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173}
+            CSRF_TRUSTED_ORIGINS: ${FEEDBACK_CSRF_TRUSTED_ORIGINS:-http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
             DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
-            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:-feedback_password}
+            DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            MINIO_ENDPOINT_INTERNAL: http://minio:9000
-            MINIO_ENDPOINT_EXTERNAL: http://localhost:9000
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
-            MINIO_BUCKET_NAME: feedback
+            MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
+            MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
+            FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
+            FEEDBACK_MINIO_SECRET_KEY: ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose}
+            MINIO_BUCKET_FEEDBACK: ${MINIO_BUCKET_FEEDBACK:-feedback}
+            MINIO_BUCKET_NAME: ${MINIO_BUCKET_FEEDBACK:-feedback}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: feedback-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -753,6 +817,7 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/feedback-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             feedback-db:
@@ -772,25 +837,32 @@ services:
         container_name: weather-service
         restart: on-failure
         environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
             APP_PORT: 8004
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${WEATHER_ALLOWED_HOSTS:-localhost,127.0.0.1,weather-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${WEATHER_DB_NAME:-weather}
             DB_USER: ${WEATHER_DB_USER:-postgres}
-            DB_PASSWORD: ${WEATHER_DB_PASSWORD:-daidaidi}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
-            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
+            AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
             MINIO_BUCKET_NAME: weather
             SPECTACULAR_SERVER_URL: 'http://localhost'
-            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:-change-me-in-production}
+            WEATHER_INGEST_API_KEY: ${WEATHER_INGEST_API_KEY:?Set WEATHER_INGEST_API_KEY in local shell or env file before running compose}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+            KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
+            KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: weather-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -798,6 +870,48 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/weather-service:/app
+            - /dev/null:/app/.env:ro
+            - ./shared:/app/shared
+        depends_on:
+            weather-db:
+                condition: service_healthy
+            weather-migrate:
+                condition: service_completed_successfully
+            kafka:
+                condition: service_healthy
+        networks:
+            - app-network
+
+    weather-ingestion-consumer:
+        build:
+            context: .
+            dockerfile: ./services/weather-service/Dockerfile
+        container_name: weather-ingestion-consumer
+        restart: on-failure
+        environment:
+            DJANGO_SETTINGS_MODULE: apps.settings
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${WEATHER_ALLOWED_HOSTS:-localhost,127.0.0.1,weather-service}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WEATHER_DB_NAME:-weather}
+            DB_USER: ${WEATHER_DB_USER:-postgres}
+            DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
+            DB_HOST: weather-db
+            DB_PORT: 5432
+            KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
+            KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+            OTEL_SERVICE_NAME: weather-ingestion-consumer
+            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: sh -c "exec /usr/local/bin/python manage.py consume_weather_ingestion"
+        volumes:
+            - ./services/weather-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
             weather-db:
@@ -819,22 +933,25 @@ services:
         environment:
             APP_PORT: 8006
             DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:-dev_secret_key_unsafe}
-            DB_ENGINE: django.db.backends.postgresql
-            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
-            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:-solutions_password}
-            DB_HOST: solutions-db
-            DB_PORT: 5432
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${SOLUTIONS_ALLOWED_HOSTS:-localhost,127.0.0.1,solutions-service}
+            # Temporarily disabled: solutions-service currently runs without a database or migrations.
+            # DB_ENGINE: django.db.backends.postgresql
+            # DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            # DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            # DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+            # DB_HOST: solutions-db
+            # DB_PORT: 5432
             SPECTACULAR_SERVER_URL: ${SOLUTIONS_SPECTACULAR_SERVER_URL:-http://localhost}
             FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
             SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
             SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
-            GROQ_API_KEY: ${GROQ_API_KEY:-}
+            GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in local shell or env file when SOLUTIONS_LLM_PROVIDER is groq}
             GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: solutions-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -842,12 +959,14 @@ services:
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/solutions-service:/app
+            - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
-            solutions-db:
-                condition: service_healthy
-            solutions-migrate:
-                condition: service_completed_successfully
+            # Temporarily disabled: solutions-service currently runs without a database or migrations.
+            # solutions-db:
+            #     condition: service_healthy
+            # solutions-migrate:
+            #     condition: service_completed_successfully
             kafka:
                 condition: service_healthy
         networks:
@@ -855,34 +974,40 @@ services:
 
     # --- APACHE NIFI (Data Ingestion Pipeline) ---
     nifi:
-        image: apache/nifi:2.8.0
+        image: apache/nifi:1.25.0
         container_name: nifi
         restart: unless-stopped
         environment:
-            # --- CHẾ ĐỘ HTTP (Tắt hoặc bật HTTPS theo cấu hình) ---
+            # --- HTTP mode for local access ---
             - NIFI_WEB_HTTP_PORT=8080
             - NIFI_WEB_HTTP_HOST=0.0.0.0
             # Enable NiFi HTTPS listener on 8443 so nginx can proxy to it
             - NIFI_WEB_HTTPS_PORT=8443
             - NIFI_WEB_HTTPS_HOST=0.0.0.0
 
-            # --- CẤU HÌNH PROXY (Quan trọng để NiFi tin tưởng Nginx) ---
+            # --- Proxy settings for local nginx routing ---
             - NIFI_WEB_PROXY_HOST=localhost:443
             - NIFI_WEB_PROXY_CONTEXT_PATH=/nifi
 
-            # --- TÀI KHOẢN ĐĂNG NHẬP ---
+            # --- Single-user login settings ---
             - SINGLE_USER_CREDENTIALS_USERNAME=${NIFI_USER:-admin}
-            - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:-admin123456789}
+            - SINGLE_USER_CREDENTIALS_PASSWORD=${NIFI_PASSWORD:?Set NIFI_PASSWORD in local shell or env file before running compose}
 
-            # --- TỐI ƯU TÀI NGUYÊN ---
+            # --- JVM resource settings ---
             - NIFI_JVM_HEAP_INIT=1g
             - NIFI_JVM_HEAP_MAX=2g
 
-            # --- BIẾN MÔI TRƯỜNG WEATHER API ---
+            # --- Weather ingestion settings ---
             - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY:-}
             - OPENWEATHER_BASE_URL=${OPENWEATHER_BASE_URL:-https://api.openweathermap.org/data/2.5}
             - OPENWEATHER_UNITS=${OPENWEATHER_UNITS:-metric}
-            - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:-change-me-in-production}
+            - WEATHER_INGEST_API_KEY=${WEATHER_INGEST_API_KEY:?Set WEATHER_INGEST_API_KEY in local shell or env file before running compose}
+            - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+            - WEATHER_INGEST_KAFKA_TOPIC=${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
+            - WEATHER_INGEST_KAFKA_GROUP_ID=${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
+        depends_on:
+            kafka:
+                condition: service_healthy
         volumes:
             - nifi_data:/opt/nifi/nifi-current/data
             - ./nifi/logs:/opt/nifi/nifi-current/logs
@@ -898,8 +1023,8 @@ services:
         command: server /data --console-address ":9001"
         environment:
             # Thiết lập tài khoản root (tương tự như AWS Access Key / Secret Key)
-            MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadminpassword}
+            MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}
         volumes:
             - minio_data:/data # Mount volume để không mất dữ liệu khi restart container
         networks:
@@ -917,7 +1042,7 @@ services:
         entrypoint: >
             /bin/sh -c "
             echo 'Waiting for MinIO...';
-            until /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadminpassword}; do
+            until /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose} ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in local shell or env file before running compose}; do
               echo 'MinIO not ready yet, retrying...';
               sleep 2;
             done;
@@ -927,6 +1052,26 @@ services:
             /usr/bin/mc mb --ignore-existing myminio/feedback;
             /usr/bin/mc mb --ignore-existing myminio/weather;
 
+            cat > /tmp/auth-iam-policy.json <<EOF
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::iam/*"]}]}
+            EOF
+            /usr/bin/mc admin policy create myminio auth-iam-upload /tmp/auth-iam-policy.json || true;
+            /usr/bin/mc admin user add myminio ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose} ${AUTH_MINIO_SECRET_KEY:?Set AUTH_MINIO_SECRET_KEY in local shell or env file before running compose} || true;
+            /usr/bin/mc admin policy attach myminio auth-iam-upload --user ${AUTH_MINIO_ACCESS_KEY:?Set AUTH_MINIO_ACCESS_KEY in local shell or env file before running compose};
+
+            cat > /tmp/campaign-policy.json <<EOF
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::campaign/*"]}]}
+            EOF
+            /usr/bin/mc admin policy create myminio campaign-upload /tmp/campaign-policy.json || true;
+            /usr/bin/mc admin user add myminio ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}} ${CAMPAIGN_MINIO_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?Set CAMPAIGN_MINIO_SECRET_KEY or MINIO_ROOT_PASSWORD in local shell or env file before running compose}} || true;
+            /usr/bin/mc admin policy attach myminio campaign-upload --user ${CAMPAIGN_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?Set CAMPAIGN_MINIO_ACCESS_KEY or MINIO_ROOT_USER in local shell or env file before running compose}};
+
+            cat > /tmp/feedback-policy.json <<EOF
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":["arn:aws:s3:::feedback/*"]}]}
+            EOF
+            /usr/bin/mc admin policy create myminio feedback-upload /tmp/feedback-policy.json || true;
+            /usr/bin/mc admin user add myminio ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose} ${FEEDBACK_MINIO_SECRET_KEY:?Set FEEDBACK_MINIO_SECRET_KEY in local shell or env file before running compose} || true;
+            /usr/bin/mc admin policy attach myminio feedback-upload --user ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose};
 
             /usr/bin/mc anonymous set download myminio/iam;
             /usr/bin/mc anonymous set download myminio/campaign;
@@ -958,7 +1103,7 @@ services:
         command:
             - '--config.file=/etc/prometheus/prometheus.yml'
             - '--storage.tsdb.path=/prometheus'
-            - '--storage.tsdb.retention.time=15d'
+            - '--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}'
             - '--web.enable-lifecycle'
         volumes:
             - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -977,12 +1122,13 @@ services:
             GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost/grafana/}
             GF_SERVER_SERVE_FROM_SUB_PATH: 'true'
             GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in local shell or env file before running compose}
             GF_USERS_ALLOW_SIGN_UP: 'false'
             GF_AUTH_ANONYMOUS_ENABLED: 'true'
             GF_AUTH_ANONYMOUS_ORG_ROLE: 'Viewer'
             GF_SECURITY_ALLOW_EMBEDDING: 'true'
             GF_METRICS_ENABLED: 'true'
+            TZ: Asia/Ho_Chi_Minh
         volumes:
             - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
             - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -1010,6 +1156,7 @@ services:
         depends_on:
             - auth-service
             - campaign-service
+            - forecast-service
             - feedback-service
             - weather-service
             - solutions-service
@@ -1025,12 +1172,14 @@ networks:
 # --- VOLUMES ---
 volumes:
     auth_db_data:
+    auth_redis_data:
     campaign_db_data:
     forecast_db_data:
     forecast_redis_data:
     feedback_db_data:
     weather_db_data:
-    solutions_db_data:
+    # Temporarily disabled with solutions-db.
+    # solutions_db_data:
     kafka_data:
 
     minio_data:

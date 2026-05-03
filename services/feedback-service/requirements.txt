@@ -18,3 +18,5 @@ opentelemetry-instrumentation-django
 opentelemetry-instrumentation-psycopg2
 opentelemetry-instrumentation-requests
 opentelemetry-instrumentation-urllib
+
+cryptography

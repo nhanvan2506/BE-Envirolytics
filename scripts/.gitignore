@@ -1,0 +1,3 @@
+# Keep local scratch files out of the scripts directory.
+*.log
+*.tmp

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/run [--build] [SERVICE...]
+
+Start the local backend Docker Compose stack without tearing it down.
+
+Options:
+  --build       Build images before starting containers.
+  -h, --help    Show this help text.
+
+Examples:
+  ./scripts/run
+  ./scripts/run --build
+  ./scripts/run auth-service
+  ./scripts/run --build weather-service
+
+Notes:
+  - This script uses docker compose up -d, not docker compose down.
+  - Source code is mounted into Django containers, so normal Python code changes
+    usually need only a service restart.
+  - Use --build after Dockerfile or requirements changes.
+EOF
+}
+
+build=false
+services=()
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --build)
+            build=true
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                services+=("$(normalize_service "$1")")
+                shift
+            done
+            break
+            ;;
+        -*)
+            die "Unknown option: $1"
+            ;;
+        *)
+            services+=("$(normalize_service "$1")")
+            ;;
+    esac
+    shift
+done
+
+args=(up -d)
+if [ "$build" = true ]; then
+    args+=(--build)
+fi
+
+if [ "${#services[@]}" -gt 0 ]; then
+    args+=("${services[@]}")
+fi
+
+echo "Starting services without docker compose down..."
+compose "${args[@]}"

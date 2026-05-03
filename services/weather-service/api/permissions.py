@@ -4,13 +4,25 @@ from rest_framework import permissions
 
 logger = logging.getLogger(__name__)
 CANONICAL_ADMIN_ROLE = "admin"
+CANONICAL_CITIZEN_ROLE = "citizen"
+CANONICAL_LOCAL_GOVERNMENT_ROLE = "localgovernment"
+CANONICAL_SERVICE_ROLE = "service"
+ROLE_ALIASES = {
+    "admin": CANONICAL_ADMIN_ROLE,
+    "civilian": CANONICAL_CITIZEN_ROLE,
+    "citizen": CANONICAL_CITIZEN_ROLE,
+    "localgovernment": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+    "local_government": CANONICAL_LOCAL_GOVERNMENT_ROLE,
+    "service": CANONICAL_SERVICE_ROLE,
+}
 
 
 def normalize_role_name(role):
     if role is None:
         return None
-    return str(role).strip().casefold()
-
+    normalized = str(role).strip().casefold()
+    compact = normalized.replace("_", "")
+    return ROLE_ALIASES.get(normalized) or ROLE_ALIASES.get(compact) or compact
 
 
 def is_admin_user(user) -> bool:
@@ -20,24 +32,54 @@ def is_admin_user(user) -> bool:
     )
 
 
-class IsAPIKeyOrAuthenticated(permissions.BasePermission):
-    """
-    Allow access if the request was authenticated via API key OR JWT.
+def is_local_government_user(user) -> bool:
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and normalize_role_name(getattr(user, "role", None))
+        == CANONICAL_LOCAL_GOVERNMENT_ROLE
+    )
 
-    This permission is intended for endpoints that support both API key auth
-    (for example via `APIKeyAuthentication`) and JWT-based authentication.
-    It grants permission when a valid user object is present and marked as
-    authenticated.
-    """
+
+def is_service_user(user) -> bool:
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and getattr(user, "is_service", False)
+        and normalize_role_name(getattr(user, "role", None)) == CANONICAL_SERVICE_ROLE
+    )
+
+
+class IsAPIKeyOrAuthenticated(permissions.BasePermission):
+    """Allow access to authenticated JWT or API-key users."""
 
     def has_permission(self, request, view):
-        # Safely retrieve user from request; some authentication backends may set
-        # request.user to None or an AnonymousUser.
         user = getattr(request, "user", None)
-        if not user:
-            return False
-        return getattr(user, "is_authenticated", False)
+        return bool(user and getattr(user, "is_authenticated", False))
 
+
+class IsAdminOrService(permissions.BasePermission):
+    """Allow unsafe writes only to admins or service API-key users."""
+
+    def has_permission(self, request, view):
+        user = getattr(request, "user", None)
+        return bool(is_admin_user(user) or is_service_user(user))
+
+
+class IsAuthenticatedReadAdminOrServiceWrite(permissions.BasePermission):
+    """Require authenticated reads and admin/service permissions for writes."""
+
+    def has_permission(self, request, view):
+        user = getattr(request, "user", None)
+        if request.method in permissions.SAFE_METHODS:
+            return bool(user and getattr(user, "is_authenticated", False))
+        return bool(is_admin_user(user) or is_service_user(user))
+
+
+class IsWeatherIngestionActor(permissions.BasePermission):
+    """Allow ingestion to service API keys, admins, or local government users."""
+
+    def has_permission(self, request, view):
+        user = getattr(request, "user", None)
+        return bool(is_service_user(user) or is_admin_user(user) or is_local_government_user(user))
 
 class IsAdmin(permissions.BasePermission):
     """Allow access only to authenticated users with the canonical admin role."""
@@ -95,7 +137,7 @@ class IsLocalGovernment(permissions.BasePermission):
             )
             return False
 
-        if role != "LocalGovernment":
+        if normalize_role_name(role) != CANONICAL_LOCAL_GOVERNMENT_ROLE:
             logger.warning(
                 f"IsLocalGovernment permission DENIED for user {user_id}: "
                 f"Required role: 'LocalGovernment', Got role: '{role}'. "
@@ -169,7 +211,7 @@ class IsCivilian(permissions.BasePermission):
             )
             return False
 
-        if role != "Civilian":
+        if normalize_role_name(role) != CANONICAL_CITIZEN_ROLE:
             logger.warning(
                 f"IsCivilian permission DENIED for user {user_id}: "
                 f"Required role: 'Civilian', Got role: '{role}'. "

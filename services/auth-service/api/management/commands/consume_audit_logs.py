@@ -11,12 +11,17 @@ from django.utils.dateparse import parse_datetime
 
 from shared.kafka_config import (
     build_kafka_consumer_config,
+    get_kafka_audit_allowed_services,
     get_kafka_audit_topic,
     get_kafka_consumer_batch_size,
     get_kafka_consumer_poll_timeout_seconds,
     get_kafka_enabled,
+    log_kafka_audit_hmac_compatibility_warning,
+    validate_kafka_audit_hmac_configuration,
+    verify_kafka_audit_payload_signature,
 )
 
+from api.audit import bound_audit_payload
 from api.models import AuditLog
 
 logger = logging.getLogger(__name__)
@@ -28,6 +33,15 @@ except ImportError:  # pragma: no cover - handled at runtime
     KafkaError = None
 
 
+REQUIRED_AUDIT_FIELDS = {
+    "id",
+    "service_name",
+    "action_code",
+    "target_entity",
+    "changes_json",
+}
+
+
 class Command(BaseCommand):
     """Run the audit log Kafka consumer loop."""
 
@@ -36,6 +50,13 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not get_kafka_enabled():
             raise CommandError("Kafka consumer is disabled because KAFKA_ENABLED is false.")
+
+        log_kafka_audit_hmac_compatibility_warning(logger, "consumer startup")
+
+        if not validate_kafka_audit_hmac_configuration():
+            raise CommandError(
+                "KAFKA_AUDIT_HMAC_SECRET must be configured when Kafka audit is enabled and HMAC is required."
+            )
 
         if Consumer is None:
             raise CommandError(
@@ -89,9 +110,7 @@ class Command(BaseCommand):
             logger.warning("Skipping non-object Kafka audit payload: %r", payload)
             return
 
-        audit_log_id = payload.get("id")
-        if not audit_log_id:
-            logger.warning("Skipping audit payload without id: %r", payload)
+        if not self._is_trusted_payload(payload):
             return
 
         normalized_payload = self._normalize_payload(payload)
@@ -104,6 +123,32 @@ class Command(BaseCommand):
         if created and created_at is not None:
             AuditLog.objects.filter(pk=audit_log.pk).update(created_at=created_at)
 
+    def _is_trusted_payload(self, payload: dict[str, Any]) -> bool:
+        if not REQUIRED_AUDIT_FIELDS.issubset(payload):
+            logger.warning("Skipping audit payload with missing required fields.")
+            return False
+
+        audit_log_id = payload.get("id")
+        if not audit_log_id:
+            logger.warning("Skipping audit payload without id.")
+            return False
+
+        service_name = str(payload.get("service_name") or "")
+        if service_name not in get_kafka_audit_allowed_services():
+            logger.warning("Skipping audit payload from untrusted service %s.", service_name)
+            return False
+
+        changes_json = payload.get("changes_json")
+        if not isinstance(changes_json, dict):
+            logger.warning("Skipping audit payload with invalid changes_json schema.")
+            return False
+
+        if not verify_kafka_audit_payload_signature(payload):
+            logger.warning("Skipping audit payload with invalid signature for service %s.", service_name)
+            return False
+
+        return True
+
     def _normalize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Normalize message payload into Django model fields."""
         created_at = payload.get("created_at")
@@ -114,6 +159,8 @@ class Command(BaseCommand):
         changes_json = payload.get("changes_json")
         if not isinstance(changes_json, dict):
             changes_json = {}
+
+        changes_json = bound_audit_payload(changes_json)
 
         return {
             "id": str(payload.get("id")),

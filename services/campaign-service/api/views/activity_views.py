@@ -1,13 +1,19 @@
+from django.db import transaction
 from django.db.models import Count
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import generics
+from rest_framework import generics, status
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from ..audit import build_instance_snapshot, log_audit_event
-from ..models import Activity
-from ..permissions import IsLocalGovernment
+from ..audit import build_changes, build_instance_snapshot, log_audit_event
+from ..access import is_campaign_manager, visible_campaigns_for_user
+from ..filter_validation import get_date_filter, get_choice_filter
+from ..models import Activity, Campaign
+from ..permissions import IsCampaignManagerOrAdmin, IsLocalGovernment
 from ..serializers import ActivityListSerializer, ActivitySerializer
 
 
@@ -62,9 +68,11 @@ class CampaignActivityListView(generics.ListAPIView):
     def get_queryset(self):
         campaign_id = self.kwargs.get("pk")
 
-        queryset = Activity.objects.filter(campaign_id=campaign_id).annotate(
-            participants_count=Count("participants", distinct=True)
-        )
+        visible_campaign_ids = visible_campaigns_for_user(self.request.user).values("id")
+        queryset = Activity.objects.filter(
+            campaign_id=campaign_id,
+            campaign_id__in=visible_campaign_ids,
+        ).annotate(participants_count=Count("participants", distinct=True))
 
         # 1) My activities
         my_activities = self.request.query_params.get("my_activities")
@@ -76,25 +84,31 @@ class CampaignActivityListView(generics.ListAPIView):
                 return Activity.objects.none()
 
         # 2) status
-        query_status = self.request.query_params.get("status", None)
-        if query_status and query_status.lower() != "all":
+        query_status = get_choice_filter(
+            self.request.query_params,
+            "status",
+            {"planned", "open", "in_progress", "completed", "cancelled"},
+            allow_all=True,
+        )
+        if query_status:
             queryset = queryset.filter(status=query_status)
 
         # 3) categories (accept both keys)
-        categories = self.request.query_params.get(
-            "categories"
-        ) or self.request.query_params.get("category")
-        if categories:
-            category_list = [c.strip() for c in categories.split(",") if c.strip()]
+        category_param = "categories" if "categories" in self.request.query_params else "category"
+        category_value = self.request.query_params.get(category_param)
+        if category_value:
+            category_list = [
+                category.strip() for category in category_value.split(",") if category.strip()
+            ]
             if category_list:
                 queryset = queryset.filter(category__in=category_list)
 
         # 4) date range
-        min_start_date = self.request.query_params.get("min_start_date")
+        min_start_date = get_date_filter(self.request.query_params, "min_start_date")
         if min_start_date:
             queryset = queryset.filter(start_at__gte=min_start_date)
 
-        max_end_date = self.request.query_params.get("max_end_date")
+        max_end_date = get_date_filter(self.request.query_params, "max_end_date")
         if max_end_date:
             queryset = queryset.filter(end_at__lte=max_end_date)
 
@@ -128,6 +142,11 @@ class ActivityCreateView(generics.CreateAPIView):
         return context
 
     def perform_create(self, serializer):
+        campaign = Campaign.objects.filter(id=self.kwargs.get("pk")).first()
+        if campaign is None:
+            raise NotFound("Campaign not found")
+        if not is_campaign_manager(self.request.user, campaign):
+            raise PermissionDenied("You do not have permission to create activities for this campaign.")
         activity = serializer.save()
         log_audit_event(
             request=self.request,
@@ -179,8 +198,45 @@ class CampaignActivityDetailView(generics.RetrieveAPIView):
         Prevents unauthorized access to activities from other campaigns via UUID guessing.
         """
         campaign_id = self.kwargs.get("pk")
+        visible_campaign_ids = visible_campaigns_for_user(self.request.user).values("id")
         return (
-            Activity.objects.filter(campaign_id=campaign_id)
+            Activity.objects.filter(
+                campaign_id=campaign_id,
+                campaign_id__in=visible_campaign_ids,
+            )
             .select_related("campaign")
             .annotate(participants_count=Count("participants", distinct=True))
         )
+
+
+class ActivityStatusTransitionView(APIView):
+    permission_classes = [IsCampaignManagerOrAdmin]
+    throttle_scope = "campaign_write"
+
+    ALLOWED_TRANSITIONS = {
+        "planned": {"open", "cancelled", "completed"},
+        "open": {"cancelled", "completed"},
+    }
+
+    def post(self, request, pk, activity_pk, target_status):
+        with transaction.atomic():
+            activity = Activity.objects.select_for_update().select_related("campaign").filter(id=activity_pk, campaign_id=pk).first()
+            if activity is None:
+                from rest_framework.exceptions import NotFound
+                raise NotFound("Activity not found in this campaign")
+            self.check_object_permissions(request, activity.campaign)
+            if target_status not in self.ALLOWED_TRANSITIONS.get(activity.status, set()):
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"status": "Unsupported activity status transition."})
+            before_snapshot = build_instance_snapshot(activity)
+            activity.status = target_status
+            activity.save(update_fields=["status", "updated_at"])
+            after_snapshot = build_instance_snapshot(activity)
+        log_audit_event(
+            request=request,
+            action_code="campaign.activity.status.transition",
+            target_entity="Activity",
+            target_id=activity.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+        return Response(ActivitySerializer(activity, context={"request": request}).data, status=status.HTTP_200_OK)

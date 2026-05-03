@@ -1,6 +1,11 @@
-from dataclasses import dataclass
+import hmac
+from dataclasses import dataclass, field
+from uuid import UUID
 
+from django.conf import settings
+from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 
@@ -17,6 +22,8 @@ class JwtUser:
     first_name: str = ""
     last_name: str = ""
     role: str = ""
+    allowed_region_ids: list[int] = field(default_factory=list)
+    allowed_provider_ids: list[int] | None = None
     is_authenticated: bool = True
     is_active: bool = True
 
@@ -27,6 +34,32 @@ class JwtUser:
     @property
     def is_anonymous(self):
         return False
+
+
+class MonitoringServiceTokenAuthentication(BaseAuthentication):
+    """Authenticate trusted service-to-service monitoring requests."""
+
+    def authenticate(self, request):
+        expected_token = str(getattr(settings, "MONITORING_SERVICE_TOKEN", "")).strip()
+        if not expected_token:
+            return None
+
+        header = get_authorization_header(request).decode("utf-8")
+        scheme, _, token = header.partition(" ")
+        if scheme.casefold() != "bearer" or not token:
+            return None
+
+        if not hmac.compare_digest(token.strip(), expected_token):
+            return None
+
+        return (
+            JwtUser(
+                id="monitoring-service",
+                username="monitoring-service",
+                role="admin",
+            ),
+            {"token_type": "monitoring_service"},
+        )
 
 
 class MicroserviceJWTAuthentication(JWTAuthentication):
@@ -44,6 +77,10 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
                 raw_token = self.get_raw_token(header)
             else:
                 raw_token = request.COOKIES.get("access_token")
+                if raw_token is not None and request.method not in SAFE_METHODS:
+                    raise AuthenticationFailed(
+                        "Authorization Bearer token is required for unsafe requests."
+                    )
 
             if raw_token is None:
                 return None
@@ -57,6 +94,8 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
                 first_name=validated_token.get("first_name", ""),
                 last_name=validated_token.get("last_name", ""),
                 role=validated_token.get("role", ""),
+                allowed_region_ids=validated_token.get("allowed_region_ids", []),
+                allowed_provider_ids=validated_token.get("allowed_provider_ids"),
             )
 
             return (user, validated_token)
@@ -71,15 +110,15 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
 
 @dataclass
 class APIKeyUser:
-    """
-    Lightweight user object for API-key authenticated requests (e.g. NiFi).
-    """
+    """Lightweight service user for API-key authenticated ingestion requests."""
 
-    id: str = "api-key-user"
-    username: str = "api-key"
+    id: UUID = UUID("00000000-0000-0000-0000-000000000004")
+    username: str = "weather-ingest-api-key"
     is_authenticated: bool = True
     is_active: bool = True
     role: str = "service"
+    is_service: bool = True
+    scopes: tuple[str, ...] = ("weather:ingest", "weather:mark_sync")
 
     @property
     def pk(self):
@@ -107,7 +146,7 @@ class APIKeyAuthentication:
         if not expected_key:
             return None
 
-        if api_key != expected_key:
+        if not hmac.compare_digest(str(api_key), str(expected_key)):
             raise AuthenticationFailed("Invalid API key.")
 
         return (APIKeyUser(), None)

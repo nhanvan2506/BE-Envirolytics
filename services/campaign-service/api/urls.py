@@ -27,16 +27,18 @@ urlpatterns = [
     path(
         "create/", campaign_views.CampaignCreateView.as_view(), name="campaign-create"
     ),
-    # Retrieve campaign details (read-only, anyone can access)
-    # GET /api/campaign/{campaign_id}/
+    # Retrieve, update, or delete campaign.
+    # GET/PATCH/PUT/DELETE /api/campaign/{campaign_id}/
     path(
         "<uuid:pk>/",
-        campaign_views.CampaignDetailView.as_view(),
+        campaign_views.CampaignRetrieveUpdateDestroyView.as_view(),
         name="campaign-detail",
     ),
-    # Alternative: Retrieve, Update, Delete campaign (owner only)
-    # Uncomment the line below and comment out CampaignDetailView to enable full CRUD
-    # path('<uuid:pk>/', campaign_views.CampaignRetrieveUpdateDestroyView.as_view(), name='campaign-detail'),
+    path(
+        "<uuid:pk>/status/<str:target_status>/",
+        campaign_views.CampaignStatusTransitionView.as_view(),
+        name="campaign-status-transition",
+    ),
     # ============================================================
     # ACTIVITY ENDPOINTS (nested under campaigns)
     # ============================================================
@@ -61,6 +63,11 @@ urlpatterns = [
         activity_views.CampaignActivityDetailView.as_view(),
         name="campaign-activity-detail",
     ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/status/<str:target_status>/",
+        activity_views.ActivityStatusTransitionView.as_view(),
+        name="activity-status-transition",
+    ),
     # ============================================================
     # PARTICIPATION ENDPOINTS (nested under activities)
     # ============================================================
@@ -77,6 +84,11 @@ urlpatterns = [
         "<uuid:pk>/activity/<uuid:activity_pk>/participants/create/",
         participation_views.ActivityParticipantCreateView.as_view(),
         name="activity-participant-create",
+    ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/me/cancel/",
+        participation_views.ActivityParticipantSelfCancelView.as_view(),
+        name="activity-participant-self-cancel",
     ),
     # Check if user joined activity
     # GET /api/campaign/{campaign_id}/activity/{activity_id}/check-joined/
@@ -98,6 +110,11 @@ urlpatterns = [
         "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/detail/",
         participation_views.ActivityParticipantDetailView.as_view(),
         name="activity-participant-detail",
+    ),
+    path(
+        "<uuid:pk>/activity/<uuid:activity_pk>/participants/<uuid:participant_pk>/<str:target_status>/",
+        participation_views.ActivityParticipantApprovalView.as_view(),
+        name="activity-participant-approval",
     ),
     # ============================================================
     # ATTACHMENT ENDPOINTS
@@ -123,6 +140,13 @@ urlpatterns = [
         "attachments/<uuid:id>/",
         attachment_views.AttachmentDetailView.as_view(),
         name="attachment-detail",
+    ),
+    # Get authorized attachment download URL
+    # GET /api/campaign/attachments/<uuid>/download/
+    path(
+        "attachments/<uuid:id>/download/",
+        attachment_views.AttachmentDownloadView.as_view(),
+        name="attachment-download",
     ),
     # Soft-delete an attachment
     # DELETE or PATCH /api/campaign/attachments/<uuid>/delete/

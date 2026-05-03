@@ -1,15 +1,21 @@
 import time
-from datetime import timedelta, timezone as datetime_timezone
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models import Count, F, Max, Q
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .capacity import COUNTED_PARTICIPANT_STATUSES, counted_participants_filter
 from .models import Activity, Attachment, AuditLog, Campaign, Participant
+from .monitoring_helpers import age_seconds as _age_seconds
+from .monitoring_helpers import format_timestamp as _format_timestamp
+from .monitoring_helpers import normalize_timestamp as _normalize_timestamp
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .permissions import IsAdmin
 
 SERVICE_NAME = "campaign-service"
@@ -28,37 +34,8 @@ DATA_FRESHNESS_STALE_THRESHOLD_SECONDS = int(
 )
 ACTIVE_CAMPAIGN_STATUSES = ["published", "in_progress"]
 ACTIVE_ACTIVITY_STATUSES = ["open", "in_progress"]
-
-
-def _format_timestamp(value):
-    if value is None:
-        return None
-
-    if timezone.is_naive(value):
-        value = timezone.make_aware(value, datetime_timezone.utc)
-
-    return value.astimezone(datetime_timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-
-def _normalize_timestamp(value):
-    if value is None:
-        return None
-
-    if timezone.is_naive(value):
-        return timezone.make_aware(value, datetime_timezone.utc)
-
-    return value.astimezone(datetime_timezone.utc)
-
-
-
-def _age_seconds(reference, value):
-    normalized_reference = _normalize_timestamp(reference)
-    normalized_value = _normalize_timestamp(value)
-    if normalized_reference is None or normalized_value is None:
-        return None
-    return max(int((normalized_reference - normalized_value).total_seconds()), 0)
-
+MONITORING_SUMMARY_CACHE_KEY = "campaign-service:monitoring-summary"
+MONITORING_SUMMARY_CACHE_TTL_SECONDS = 15
 
 
 def _get_database_dependency():
@@ -72,7 +49,7 @@ def _get_database_dependency():
         return {
             "status": "unhealthy",
             "latency_ms": None,
-            "error": str(exc),
+            "error": "Database health check failed.",
         }
 
     latency_ms = round((time.perf_counter() - started_at) * 1000, 2)
@@ -108,7 +85,7 @@ def _get_object_storage_dependency():
             "configured": True,
             "bucket_name": bucket_name,
             "latency_ms": latency_ms,
-            "error": str(exc),
+            "error": "Database health check failed.",
             "telemetry_source": "head_bucket_probe",
         }
 
@@ -167,10 +144,10 @@ def _build_usage_counters():
         "attachments": Attachment.objects.count(),
         "audit_logs": AuditLog.objects.count(),
         "active_campaigns": Campaign.objects.filter(
-            status__in=["published", "in_progress"]
+            status__in=ACTIVE_CAMPAIGN_STATUSES
         ).count(),
         "open_activities": Activity.objects.filter(status="open").count(),
-        "approved_participants": Participant.objects.filter(status="approved").count(),
+        "approved_participants": Participant.objects.filter(status__in=COUNTED_PARTICIPANT_STATUSES).count(),
         "soft_deleted_attachments": Attachment.objects.filter(is_deleted=True).count(),
     }
 
@@ -328,7 +305,7 @@ def _build_data_quality():
     over_capacity_activities = Activity.objects.annotate(
         approved_participants=Count(
             "participants",
-            filter=Q(participants__status="approved"),
+            filter=counted_participants_filter(),
             distinct=True,
         )
     ).filter(approved_participants__gt=F("max_participants")).count()
@@ -592,9 +569,15 @@ def _build_monitoring_sections():
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
+    throttle_scope = "campaign_monitoring"
 
     def get(self, request):
+        cached_response_data = cache.get(MONITORING_SUMMARY_CACHE_KEY)
+        if cached_response_data is not None:
+            return Response(cached_response_data)
+
         generated_at = timezone.now()
         database_dependency = _get_database_dependency()
         object_storage_dependency = _get_object_storage_dependency()
@@ -630,7 +613,7 @@ class MonitoringSummaryView(APIView):
                 errors.append(
                     {
                         "code": "summary_aggregation_failed",
-                        "message": str(exc),
+                        "message": "Monitoring summary aggregation failed.",
                     }
                 )
 
@@ -673,4 +656,9 @@ class MonitoringSummaryView(APIView):
             "last_updated_at": _format_timestamp(last_updated_at),
             "generated_at": _format_timestamp(generated_at),
         }
+        cache.set(
+            MONITORING_SUMMARY_CACHE_KEY,
+            response_data,
+            MONITORING_SUMMARY_CACHE_TTL_SECONDS,
+        )
         return Response(response_data)
