@@ -312,7 +312,18 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 
         submitted_username = request.data.get("username")
         serializer = self.get_serializer(data=request.data)
-        if not serializer.is_valid():
+        try:
+            is_valid = serializer.is_valid()
+        except Exception:
+            logger.exception("Login failed while validating credentials or issuing tokens.")
+            response = Response(
+                {"detail": "Login is temporarily unavailable. Please try again later."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+            clear_auth_cookies(response)
+            return response
+
+        if not is_valid:
             error_status = status.HTTP_400_BAD_REQUEST
             if "detail" in serializer.errors and len(serializer.errors) == 1:
                 error_status = status.HTTP_401_UNAUTHORIZED
@@ -706,4 +717,3 @@ class ResetPasswordConfirmView(APIView):
             {"detail": "Password has been reset successfully."},
             status=status.HTTP_200_OK,
         )
-

@@ -4,6 +4,7 @@ import json
 import logging
 import time
 from datetime import timedelta, timezone as datetime_timezone
+from uuid import UUID
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -146,18 +147,26 @@ def _parse_positive_int(value, default):
     return parsed_value, True
 
 
-def _parse_required_date_range(request):
+def _get_canonical_date_range_values(request):
     if request is None:
-        return None, None, []
+        return None, None
 
     params = getattr(request, "query_params", request.GET)
-    errors = {}
     start_date = params.get("start_date") or params.get("created_from")
     end_date = params.get("end_date") or params.get("created_to")
     if isinstance(start_date, str):
         start_date = start_date.replace(" ", "+")
     if isinstance(end_date, str):
         end_date = end_date.replace(" ", "+")
+    return start_date, end_date
+
+
+def _parse_required_date_range(request):
+    if request is None:
+        return None, None, []
+
+    start_date, end_date = _get_canonical_date_range_values(request)
+    errors = {}
 
     if not start_date:
         errors["start_date"] = ["This query parameter is required."]
@@ -224,18 +233,13 @@ def _filter_audit_log_queryset(queryset, request=None):
     if target_id:
         queryset = queryset.filter(target_id=target_id)
 
-    created_from = params.get("created_from")
+    created_from, created_to = _get_canonical_date_range_values(request)
     if created_from:
-        if isinstance(created_from, str):
-            created_from = created_from.replace(" ", "+")
         parsed_created_from = parse_datetime(created_from)
         if parsed_created_from is not None:
             queryset = queryset.filter(created_at__gte=parsed_created_from)
 
-    created_to = params.get("created_to")
     if created_to:
-        if isinstance(created_to, str):
-            created_to = created_to.replace(" ", "+")
         parsed_created_to = parse_datetime(created_to)
         if parsed_created_to is not None:
             queryset = queryset.filter(created_at__lte=parsed_created_to)
@@ -244,14 +248,52 @@ def _filter_audit_log_queryset(queryset, request=None):
 
 
 
-def _serialize_audit_log_record(audit_log):
+def _parse_user_uuid(value):
+    if value is None:
+        return None
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_audit_identity_email_map(audit_logs):
+    user_ids = set()
+
+    for audit_log in audit_logs:
+        actor_uuid = _parse_user_uuid(audit_log.actor_id)
+        if actor_uuid:
+            user_ids.add(actor_uuid)
+        if audit_log.target_entity == "User":
+            target_uuid = _parse_user_uuid(audit_log.target_id)
+            if target_uuid:
+                user_ids.add(target_uuid)
+
+    return {
+        str(user["id"]): user["email"]
+        for user in User.objects.filter(id__in=user_ids).values("id", "email")
+    }
+
+
+def _serialize_audit_log_record(audit_log, identity_email_map=None):
+    identity_email_map = identity_email_map or {}
+    actor_id = str(audit_log.actor_id) if audit_log.actor_id else None
+    target_id = audit_log.target_id
+    target_entity = audit_log.target_entity
+
     return {
         "id": str(audit_log.id),
         "service_name": audit_log.service_name,
-        "actor_id": str(audit_log.actor_id) if audit_log.actor_id else None,
+        "actor_id": actor_id,
+        "actor_email": identity_email_map.get(actor_id),
         "action_code": audit_log.action_code,
-        "target_entity": audit_log.target_entity,
-        "target_id": audit_log.target_id,
+        "target_entity": target_entity,
+        "target_id": target_id,
+        "target_email": (
+            identity_email_map.get(str(target_id))
+            if target_entity == "User" and target_id
+            else None
+        ),
         "changes_json": redact_audit_payload(audit_log.changes_json or {}),
         "ip_address": audit_log.ip_address,
         "created_at": _format_timestamp(audit_log.created_at),
@@ -268,18 +310,23 @@ def _normalize_remote_audit_log_records(records, fallback_service_name):
 
         raw_created_at = record.get("created_at")
         parsed_created_at = parse_datetime(raw_created_at) if isinstance(raw_created_at, str) else None
+        actor_id = (
+            str(record.get("actor_id"))
+            if record.get("actor_id") is not None
+            else None
+        )
+        target_entity = record.get("target_entity")
+        target_email = record.get("target_email") if target_entity == "User" else None
         normalized_records.append(
             {
                 "id": str(record.get("id")) if record.get("id") is not None else None,
                 "service_name": record.get("service_name") or fallback_service_name,
-                "actor_id": (
-                    str(record.get("actor_id"))
-                    if record.get("actor_id") is not None
-                    else None
-                ),
+                "actor_id": actor_id,
+                "actor_email": record.get("actor_email"),
                 "action_code": record.get("action_code"),
-                "target_entity": record.get("target_entity"),
+                "target_entity": target_entity,
                 "target_id": record.get("target_id"),
+                "target_email": target_email,
                 "changes_json": redact_audit_payload(
                     record.get("changes_json")
                     if isinstance(record.get("changes_json"), dict)
@@ -333,7 +380,12 @@ def _build_local_audit_log_source_entry(request=None, service_name=SERVICE_NAME,
     max_records = getattr(settings, "ADMIN_AUDIT_AGGREGATION_MAX_RECORDS", None)
     if max_records:
         queryset = queryset[: int(max_records)]
-    records = [_serialize_audit_log_record(audit_log) for audit_log in queryset]
+    audit_logs = list(queryset)
+    identity_email_map = _build_audit_identity_email_map(audit_logs)
+    records = [
+        _serialize_audit_log_record(audit_log, identity_email_map=identity_email_map)
+        for audit_log in audit_logs
+    ]
     fetched_at = timezone.now()
 
     return {

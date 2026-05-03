@@ -1,5 +1,6 @@
 import json
 import os
+import smtplib
 from datetime import timedelta
 from io import BytesIO
 from uuid import uuid4
@@ -38,7 +39,7 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,
@@ -118,6 +119,40 @@ class AuthTokenFlowTests(TestCase):
         )
         self.assertFalse(activation_token.used)
         mocked_send_otp.assert_called_once()
+
+    @patch("api.views.send_otp_email")
+    def test_register_returns_json_when_activation_email_delivery_fails(self, mocked_send_otp):
+        mocked_send_otp.side_effect = smtplib.SMTPSenderRefused(
+            530,
+            b"Authentication required",
+            "",
+        )
+        payload = dict(self.register_payload)
+        payload["username"] = "email_fail_user"
+        payload["email"] = "email-fail@example.com"
+
+        response = self.client.post(
+            reverse("user-list"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response["Content-Type"], "application/json")
+        response_body = response.content.decode("utf-8")
+        self.assertNotIn("<!DOCTYPE html", response_body)
+        self.assertNotIn("SMTPSenderRefused", response_body)
+        self.assertTrue(User.objects.filter(email=payload["email"]).exists())
+        created_user = User.objects.get(email=payload["email"])
+        self.assertTrue(
+            VerifyToken.objects.filter(
+                user=created_user,
+                type=VerifyToken.TokenType.EMAIL_VERIFY,
+                used=False,
+            ).exists()
+        )
+        self.assertEqual(response.json()["email_verification"]["delivery_status"], "failed")
+        self.assertIn("activation email could not be sent", response.json()["email_verification"]["message"])
 
     @patch("api.views.should_enforce_csrf", return_value=False)
     def test_login_uses_generic_error_for_unverified_user(self, _):

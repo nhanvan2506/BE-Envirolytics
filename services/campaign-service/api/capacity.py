@@ -4,7 +4,7 @@ from django.db.models import Count, Q
 
 from .models import Participant
 
-COUNTED_PARTICIPANT_STATUSES = (Participant.Status.APPROVED,)
+COUNTED_PARTICIPANT_STATUSES = ("approved",)
 
 
 def counted_participants_filter(prefix: str = "participants") -> Q:

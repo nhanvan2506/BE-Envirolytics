@@ -60,6 +60,7 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("api.authentication.CookieJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "api.exceptions.api_exception_handler",
     "DEFAULT_THROTTLE_RATES": {
         "login": env("LOGIN_THROTTLE_RATE", default="5/min"),
         "signup": env("SIGNUP_THROTTLE_RATE", default="5/min"),
@@ -73,13 +74,12 @@ REST_FRAMEWORK = {
 }
 
 
-JWT_ALGORITHM = env("JWT_ALGORITHM", default="RS256")
-JWT_PRIVATE_KEY = env("JWT_PRIVATE_KEY", default="")
-JWT_PUBLIC_KEY = env("JWT_PUBLIC_KEY", default="")
 ADMIN_AUDIT_AGGREGATION_MAX_RECORDS = min(
     env.int("ADMIN_AUDIT_AGGREGATION_MAX_RECORDS", default=1000),
     1000,
 )
+
+JWT_SIGNING_KEY = env("JWT_SIGNING_KEY", default=SECRET_KEY)
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(
@@ -91,9 +91,8 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": JWT_ALGORITHM,
-    "SIGNING_KEY": JWT_PRIVATE_KEY if JWT_ALGORITHM.startswith(("RS", "ES")) else SECRET_KEY,
-    "VERIFYING_KEY": JWT_PUBLIC_KEY,
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",

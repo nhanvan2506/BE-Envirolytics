@@ -21,6 +21,7 @@ cycler==0.12.1
 Django==5.1.2
 django-celery-beat==2.9.0
 django-cors-headers==4.4.0
+django-prometheus
 django-timezone-field==7.2.1
 djangorestframework==3.16.1
 eccodes==2.46.0

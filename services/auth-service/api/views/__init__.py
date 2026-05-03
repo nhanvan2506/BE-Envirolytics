@@ -27,6 +27,7 @@ from .auth_views import (
 from .user_views import (
     UserAvatarUploadView,
     UserListCreateView,
+    UserPasswordChangeView,
     UserProfileUpdateView,
     UserRetrieveUpdateDestroyView,
     _generate_avatar_url,
@@ -39,6 +40,7 @@ from .user_views import (
 from .agency_views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
+    AgencyRetrieveUpdateView,
     AgencyRetrieveView,
     AgencyVerifyView,
     _can_manage_agencies,

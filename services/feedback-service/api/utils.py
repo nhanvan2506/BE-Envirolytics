@@ -32,17 +32,21 @@ MAGIC_BYTES_BY_EXTENSION = {
 }
 
 
-def get_s3_client():
+def get_s3_client(endpoint_url=None):
     """
     Initialize and return a boto3 S3 client configured for MinIO.
     """
     return boto3.client(
         "s3",
-        endpoint_url=MINIO_ENDPOINT_INTERNAL,
+        endpoint_url=endpoint_url or MINIO_ENDPOINT_INTERNAL,
         aws_access_key_id=MINIO_ACCESS_KEY,
         aws_secret_access_key=MINIO_SECRET_KEY,
         region_name="us-east-1",
     )
+
+
+def get_presigned_download_s3_client():
+    return get_s3_client(endpoint_url=MINIO_ENDPOINT_EXTERNAL)
 
 
 def _build_content_disposition(filename=None):
@@ -67,7 +71,7 @@ def generate_presigned_download_url(file_key, filename=None, ttl_seconds=None):
         "FEEDBACK_ATTACHMENT_PRESIGNED_URL_TTL_SECONDS",
         300,
     )
-    s3_client = get_s3_client()
+    s3_client = get_presigned_download_s3_client()
     return s3_client.generate_presigned_url(
         "get_object",
         Params={

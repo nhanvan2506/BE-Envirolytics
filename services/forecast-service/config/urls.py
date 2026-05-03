@@ -21,6 +21,7 @@ def home(request):
 
 
 urlpatterns = [
+    path("", include("django_prometheus.urls")),
     path("", home, name="home"),
     path("admin/", admin.site.urls),
     path("api/forecast/", include("api.urls")),

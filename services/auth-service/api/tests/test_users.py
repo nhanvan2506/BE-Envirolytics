@@ -38,7 +38,7 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,
@@ -135,7 +135,34 @@ class AdminUserManagementViewTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertIn("id", response.data)
         self.assertEqual(response.data["username"], payload["username"])
+        self.assertEqual(response.data["status"], User.Status.ACTIVE)
         self.assertTrue(User.objects.filter(username=payload["username"]).exists())
+
+    def test_admin_list_users_returns_database_status(self):
+        self.managed_user.status = User.Status.SUSPENDED
+        self.managed_user.save(update_fields=["status", "updated_at"])
+        request = self._authenticate(self.factory.get("/api/auth/users/"))
+
+        response = UserListCreateView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        users_by_id = {str(user["id"]): user for user in response.data}
+        self.assertEqual(
+            users_by_id[str(self.managed_user.id)]["status"],
+            User.Status.SUSPENDED,
+        )
+
+    def test_admin_detail_returns_database_status(self):
+        self.managed_user.status = User.Status.INACTIVE
+        self.managed_user.save(update_fields=["status", "updated_at"])
+        request = self._authenticate(
+            self.factory.get(f"/api/auth/users/{self.managed_user.id}/")
+        )
+
+        response = UserRetrieveUpdateDestroyView.as_view()(request, id=self.managed_user.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], User.Status.INACTIVE)
 
     def test_admin_create_user_uses_agency_phone_when_phone_is_blank(self):
         agency = Agency.objects.create(

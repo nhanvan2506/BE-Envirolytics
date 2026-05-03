@@ -1,9 +1,11 @@
 import logging
 
+from django.http import FileResponse, Http404
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -17,6 +19,14 @@ from ..serializers import (
     AgencyCreateSerializer,
     AgencyReadSerializer,
     AgencyUpdateLogoSerializer,
+    AgencyUpdateSerializer,
+)
+from ..serializers.common_validators import (
+    MINIO_ACCESS_KEY,
+    MINIO_BUCKET_IAM,
+    MINIO_ENDPOINT_INTERNAL,
+    MINIO_SECRET_KEY,
+    boto3,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,7 +106,6 @@ class AgencyListCreateView(generics.ListCreateAPIView):
             queryset = queryset.filter(
                 Q(name__icontains=search)
                 | Q(email__icontains=search)
-                | Q(domain__icontains=search)
                 | Q(location__icontains=search)
                 | Q(contact_information__icontains=search)
             )
@@ -141,21 +150,61 @@ class AgencyListCreateView(generics.ListCreateAPIView):
 
 
 @extend_schema(
-    summary="Retrieve an agency contact",
-    description="Retrieve a single agency contact directory entry for Admin and LocalGov users.",
-    request=None,
+    summary="Retrieve or update an agency contact",
+    description="Retrieve or update a single agency contact directory entry for Admin and LocalGov users.",
+    request=AgencyUpdateSerializer,
     responses={200: AgencyReadSerializer},
 )
-class AgencyRetrieveView(generics.RetrieveAPIView):
+class AgencyRetrieveUpdateView(generics.RetrieveUpdateAPIView):
     queryset = Agency.objects.all()
     lookup_field = "id"
     permission_classes = [IsAuthenticated]
-    serializer_class = AgencyReadSerializer
 
     def get_queryset(self):
         if not _can_manage_agencies(self.request.user):
             raise PermissionDenied("You do not have permission to access agencies.")
         return Agency.objects.all()
+
+    def get_serializer_class(self):
+        if self.request.method in {"PUT", "PATCH"}:
+            return AgencyUpdateSerializer
+        return AgencyReadSerializer
+
+    def put(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
+
+    def patch(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        read_serializer = AgencyReadSerializer(
+            serializer.instance,
+            context=self.get_serializer_context(),
+        )
+        return Response(read_serializer.data, status=status.HTTP_200_OK)
+
+    def perform_update(self, serializer):
+        if should_enforce_csrf(self.request):
+            enforce_csrf(self.request)
+
+        agency = self.get_object()
+        before_snapshot = build_instance_snapshot(agency)
+        updated_agency = serializer.save()
+        after_snapshot = build_instance_snapshot(updated_agency)
+        log_audit_event(
+            request=self.request,
+            action_code="auth.agency.update",
+            target_entity="Agency",
+            target_id=updated_agency.id,
+            changes_json=build_changes(before_snapshot, after_snapshot),
+        )
+
+
+AgencyRetrieveView = AgencyRetrieveUpdateView
 
 
 @extend_schema(
@@ -238,12 +287,44 @@ class AgencyLogoUploadView(generics.UpdateAPIView):
     serializer_class = AgencyUpdateLogoSerializer
     lookup_field = "id"
     permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
 
     def get_object(self):
         agency = super().get_object()
         if not _can_manage_agencies(self.request.user):
             raise PermissionDenied("You do not have permission to update agency logos.")
         return agency
+
+    def get(self, request, *args, **kwargs):
+        agency = self.get_object()
+        if not agency.logo_key:
+            raise Http404("Agency logo not found.")
+
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=MINIO_ENDPOINT_INTERNAL,
+            aws_access_key_id=MINIO_ACCESS_KEY,
+            aws_secret_access_key=MINIO_SECRET_KEY,
+            region_name="us-east-1",
+        )
+        try:
+            s3_response = s3_client.get_object(
+                Bucket=MINIO_BUCKET_IAM,
+                Key=agency.logo_key,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Agency logo object could not be loaded. Agency ID: %s, Error type: %s",
+                agency.id,
+                type(exc).__name__,
+            )
+            raise Http404("Agency logo not found.") from exc
+
+        content_type = s3_response.get("ContentType") or "image/jpeg"
+        return FileResponse(s3_response["Body"], content_type=content_type)
+
+    def post(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
 
     def put(self, request, *args, **kwargs):
         return self.partial_update(request, *args, **kwargs)

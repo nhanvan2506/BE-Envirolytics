@@ -177,12 +177,12 @@ class ActivityParticipantCreateView(generics.CreateAPIView):
                 activity_id=activity_pk, user_id=user_id
             ).first()
             if existing_participant:
-                if existing_participant.status != Participant.Status.CANCELLED:
+                if existing_participant.status != "cancelled":
                     raise ValidationError(
                         {"detail": "You are already a participant in this activity"}
                     )
                 before_snapshot = build_instance_snapshot(existing_participant)
-                existing_participant.status = Participant.Status.PENDING
+                existing_participant.status = "pending"
                 existing_participant.left_at = None
                 existing_participant.description = request.data.get(
                     "description", existing_participant.description
@@ -211,7 +211,7 @@ class ActivityParticipantCreateView(generics.CreateAPIView):
                     user_name=user_name,
                     user_email=user_email,
                     activity_id=activity_pk,
-                    status=Participant.Status.PENDING,
+                    status="pending",
                 )
                 audit_action_code = "campaign.participant.create"
                 audit_changes = {"after": build_instance_snapshot(participant)}
@@ -363,7 +363,7 @@ class ActivityParticipantCheckJoinedView(generics.GenericAPIView):
         can_cancel, cancel_reason = eligibility.can_cancel, eligibility.reason
         return Response(
             {
-                "is_joined": participant.status != Participant.Status.CANCELLED,
+                "is_joined": participant.status != "cancelled",
                 "participant_id": str(participant.id),
                 "status": participant.status,
                 "can_cancel": can_cancel,
@@ -399,7 +399,7 @@ class ActivityParticipantSelfCancelView(APIView):
         eligibility = get_cancel_eligibility(participant.activity, participant)
         if not eligibility.can_cancel:
             response_data: dict[str, object] = {"detail": eligibility.reason}
-            if participant.activity.status == Activity.Status.IN_PROGRESS:
+            if participant.activity.status == "in_progress":
                 response_data["contact"] = {"message": "Please contact person in charge or local government to leave."}
             return Response(response_data, status=status.HTTP_409_CONFLICT)
 
@@ -425,7 +425,7 @@ class MyParticipationSummaryView(APIView):
 
         participated_activities = Participant.objects.filter(
             user_id=user_id,
-            status=Participant.Status.APPROVED,
+            status="approved",
         ).count()
 
         return Response(
@@ -440,7 +440,7 @@ class ActivityParticipantApprovalView(APIView):
 
     def post(self, request, *args, **kwargs):
         target_status = kwargs.get("target_status")
-        if target_status not in {Participant.Status.APPROVED, Participant.Status.REJECTED}:
+        if target_status not in {"approved", "rejected"}:
             raise ValidationError({"status": "Unsupported participant status transition."})
         target_status = str(target_status)
 
@@ -461,7 +461,7 @@ class ActivityParticipantApprovalView(APIView):
             if not (is_admin_user(request.user) or is_campaign_manager(request.user, campaign)):
                 from rest_framework.exceptions import PermissionDenied
                 raise PermissionDenied("You do not have permission to manage this participant.")
-            if participant.status != Participant.Status.PENDING:
+            if participant.status != "pending":
                 raise ValidationError({"status": "Only pending participants can be approved or rejected."})
             activity = (
                 Activity.objects.select_for_update()
@@ -474,11 +474,11 @@ class ActivityParticipantApprovalView(APIView):
                 activity_id=activity.id,
                 status__in=COUNTED_PARTICIPANT_STATUSES,
             ).count()
-            if target_status == Participant.Status.APPROVED and active_participants >= activity.max_participants:
+            if target_status == "approved" and active_participants >= activity.max_participants:
                 raise ValidationError({"detail": "Activity is at capacity"})
             before_snapshot = build_instance_snapshot(participant)
             participant.status = target_status
-            if target_status == Participant.Status.REJECTED:
+            if target_status == "rejected":
                 participant.left_at = timezone.now()
                 participant.save(update_fields=["status", "left_at"])
             else:

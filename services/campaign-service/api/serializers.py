@@ -8,8 +8,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from .access import can_manage_attachment_owner
-from .categories import normalize_category_codes, split_category_codes
-from .models import Activity, Attachment, AuditLog, Campaign, MasterDataItem, Participant
+from .models import Activity, Attachment, AuditLog, Campaign, Participant
 from .utils import (
     calculate_file_hash,
     delete_file_from_s3,
@@ -23,36 +22,8 @@ logger = logging.getLogger(__name__)
 ALLOWED_UPLOAD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt", ".csv"}
 
 
-def validate_active_master_data_code(item_type, code, field_name):
-    if not MasterDataItem.objects.filter(
-        type=item_type,
-        code=code,
-        is_active=True,
-    ).exists():
-        raise serializers.ValidationError(
-            {field_name: f"Invalid or inactive {item_type} code."}
-        )
-
-
-class MasterDataItemSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = MasterDataItem
-        fields = [
-            "id",
-            "type",
-            "code",
-            "name",
-            "is_active",
-            "sort_order",
-            "created_at",
-            "updated_at",
-        ]
-        read_only_fields = ["id", "created_at", "updated_at"]
-
-
 class CampaignSerializer(serializers.ModelSerializer):
-    categories = serializers.JSONField()
-    category_codes = serializers.SerializerMethodField()
+    region_id = serializers.IntegerField(required=True, allow_null=False)
     activities_count = serializers.SerializerMethodField()
     attachments_count = serializers.SerializerMethodField()
     created_by = serializers.SerializerMethodField()  # Add as SerializerMethodField
@@ -70,7 +41,6 @@ class CampaignSerializer(serializers.ModelSerializer):
             "region_id",
             "status",
             "categories",
-            "category_codes",
             "activities_count",
             "attachments_count",
         ]
@@ -78,7 +48,6 @@ class CampaignSerializer(serializers.ModelSerializer):
             "id",
             "creator_gov_id",
             "status",
-            "category_codes",
             "activities_count",
             "attachments_count",
             "created_by",
@@ -100,17 +69,6 @@ class CampaignSerializer(serializers.ModelSerializer):
         """Return creator info as a nested object"""
         return {"id": str(obj.creator_gov_id), "name": obj.creator_name}
 
-    def get_category_codes(self, obj):
-        return split_category_codes(obj.categories)
-
-    def validate_categories(self, value):
-        return normalize_category_codes(value, "campaign_category", "categories")
-
-    def validate_region_id(self, value):
-        region_code = str(value)
-        if not MasterDataItem.objects.filter(type="region", code=region_code, is_active=True).exists():
-            raise serializers.ValidationError("Invalid or inactive region.")
-        return value
 
     def validate(self, attrs):
         start_at = attrs.get("start_at", getattr(self.instance, "start_at", None))
@@ -127,7 +85,7 @@ class CampaignSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"creator_gov_id": "Authenticated government identity is required."})
         validated_data["creator_gov_id"] = creator_gov_id
         validated_data["creator_name"] = get_user_display_name(user)
-        validated_data["status"] = Campaign.Status.DRAFT
+        validated_data["status"] = "draft"
         return Campaign.objects.create(**validated_data)
 
 
@@ -202,9 +160,6 @@ class ActivitySerializer(serializers.ModelSerializer):
             return obj.campaign.creator_name
         return "Unknown"
 
-    def validate_category(self, value):
-        validate_active_master_data_code("activity_category", value, "category")
-        return value
 
     def validate(self, attrs):
         start_at = attrs.get("start_at", getattr(self.instance, "start_at", None))
@@ -227,7 +182,7 @@ class ActivitySerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         campaign_id = self.context.get("campaign_id")
-        validated_data["status"] = Activity.Status.PLANNED
+        validated_data["status"] = "planned"
         if campaign_id:
             validated_data["campaign_id"] = campaign_id
         return Activity.objects.create(**validated_data)

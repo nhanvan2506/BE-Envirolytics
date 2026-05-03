@@ -15,7 +15,7 @@ from api.models import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     UserAvatarUploadView,
 )
@@ -84,15 +84,26 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(agency.domain, "eru.gov.vn")
         self.assertEqual(str(agency), "Environmental Response Unit")
 
+    def test_agency_can_be_created_without_domain(self):
+        agency = Agency.objects.create(
+            name="Domain Optional Agency",
+            email="domain-optional@example.gov.vn",
+            location="Hanoi",
+            contact_information={"phone": "0123456789"},
+        )
+
+        self.assertIsNone(agency.domain)
+
     def test_admin_can_register_agency(self):
         payload = {
             "name": "National Weather Agency",
             "email": "directory@nwa.gov.vn",
-            "domain": "nwa.gov.vn",
             "location": "Hanoi",
             "contact_information": {
+                "type": "Emergency Agency",
+                "description": "Coordinates urgent weather response operations.",
                 "phone": "0241234567",
-                "contact_person": "Operations Desk",
+                "email": "directory@nwa.gov.vn",
             },
         }
         request = self._authenticate(
@@ -104,9 +115,12 @@ class AgencyModelAndViewTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertIn("id", response.data)
         self.assertEqual(response.data["name"], payload["name"])
+        self.assertEqual(response.data["contact_information"], payload["contact_information"])
         self.assertEqual(response.data["status"], Agency.Status.ACTIVE)
         self.assertFalse(response.data["is_verified"])
-        self.assertTrue(Agency.objects.filter(domain=payload["domain"]).exists())
+        agency = Agency.objects.get(email=payload["email"])
+        self.assertIsNone(agency.domain)
+        self.assertEqual(agency.contact_information, payload["contact_information"])
         self.assertTrue(
             AuditLog.objects.filter(
                 action_code="auth.agency.create",
@@ -143,7 +157,6 @@ class AgencyModelAndViewTests(TestCase):
         payload = {
             "name": "Local Response Team",
             "email": "local-response@example.gov.vn",
-            "domain": "local-response.gov.vn",
             "location": "Da Nang",
             "contact_information": {
                 "phone": "0901234567",
@@ -179,7 +192,7 @@ class AgencyModelAndViewTests(TestCase):
         self.assertFalse(Agency.objects.filter(name=payload["name"]).exists())
 
     @patch("api.serializers.boto3.client")
-    def test_admin_can_upload_agency_logo(self, mock_boto_client):
+    def test_admin_can_upload_agency_logo_with_post(self, mock_boto_client):
         agency = Agency.objects.create(
             name="Logo Agency",
             email="logo@example.gov.vn",
@@ -192,7 +205,7 @@ class AgencyModelAndViewTests(TestCase):
             content_type="image/png",
         )
         request = self._authenticate(
-            self.factory.patch(
+            self.factory.post(
                 f"/api/auth/agencies/{agency.id}/logo/",
                 {"logo": logo},
                 format="multipart",
@@ -205,14 +218,111 @@ class AgencyModelAndViewTests(TestCase):
         agency.refresh_from_db()
         self.assertTrue(agency.logo_key.startswith(f"agencies/{agency.id}/"))
         self.assertTrue(agency.logo_key.endswith(".png"))
-        self.assertEqual(
-            response.data["logo_url"],
-            f"http://localhost:9000/iam/{agency.logo_key}",
-        )
+        self.assertTrue(response.data["logo_url"].endswith(f"/api/auth/agencies/{agency.id}/logo/"))
         mock_boto_client.return_value.upload_fileobj.assert_called_once()
         self.assertTrue(
             AuditLog.objects.filter(
                 action_code="auth.agency.logo.update",
+                target_entity="Agency",
+                target_id=agency.id,
+            ).exists()
+        )
+
+    @patch("api.views.user_views.boto3.client")
+    def test_authenticated_user_can_fetch_avatar_through_api(self, mock_boto_client):
+        self.directory_user.avatar_key = f"{self.directory_user.id}/avatar.png"
+        self.directory_user.save(update_fields=["avatar_key", "updated_at"])
+        mock_boto_client.return_value.get_object.return_value = {
+            "Body": BytesIO(build_valid_tiny_png_bytes()),
+            "ContentType": "image/png",
+        }
+        request = self._authenticate(
+            self.factory.get(f"/api/auth/users/{self.directory_user.id}/avatar/"),
+            user=self.directory_user,
+        )
+
+        response = UserAvatarUploadView.as_view()(request, id=self.directory_user.id)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertEqual(response["Cache-Control"], "private, max-age=300")
+        mock_boto_client.return_value.get_object.assert_called_once_with(
+            Bucket="iam",
+            Key=self.directory_user.avatar_key,
+        )
+
+    @patch("api.views.user_views.boto3.client")
+    def test_avatar_fetch_returns_not_found_when_user_has_no_avatar(self, mock_boto_client):
+        request = self._authenticate(
+            self.factory.get(f"/api/auth/users/{self.directory_user.id}/avatar/"),
+            user=self.directory_user,
+        )
+
+        response = UserAvatarUploadView.as_view()(request, id=self.directory_user.id)
+
+        self.assertEqual(response.status_code, 404)
+        mock_boto_client.assert_not_called()
+
+    @patch("api.serializers.boto3.client")
+    def test_avatar_upload_returns_authenticated_api_url(self, mock_boto_client):
+        avatar = SimpleUploadedFile(
+            "avatar.png",
+            build_valid_tiny_png_bytes(),
+            content_type="image/png",
+        )
+        request = self._authenticate(
+            self.factory.patch(
+                "/api/auth/users/me/avatar/",
+                {"avatar": avatar},
+                format="multipart",
+            ),
+            user=self.directory_user,
+        )
+
+        response = UserAvatarUploadView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["avatar_url"].endswith(f"/api/auth/users/{self.directory_user.id}/avatar/"))
+        self.assertNotIn("localhost:9000/iam", response.data["avatar_url"])
+        mock_boto_client.return_value.upload_fileobj.assert_called_once()
+
+    def test_admin_can_update_agency(self):
+        agency = Agency.objects.create(
+            name="Editable Agency",
+            email="editable@example.gov.vn",
+            location="Hue",
+            contact_information={"phone": "0900000000"},
+        )
+        payload = {
+            "name": "Edited Agency",
+            "email": "edited@example.gov.vn",
+            "location": "Da Nang",
+            "contact_information": {
+                "type": "Monitoring Agency",
+                "description": "Updated agency description.",
+                "phone": "+84 912345678",
+                "email": "edited@example.gov.vn",
+            },
+        }
+        request = self._authenticate(
+            self.factory.patch(
+                f"/api/auth/agencies/{agency.id}/",
+                payload,
+                format="json",
+            )
+        )
+
+        response = AgencyRetrieveUpdateView.as_view()(request, id=agency.id)
+
+        self.assertEqual(response.status_code, 200)
+        agency.refresh_from_db()
+        self.assertEqual(agency.name, payload["name"])
+        self.assertEqual(agency.email, payload["email"])
+        self.assertEqual(agency.location, payload["location"])
+        self.assertEqual(agency.contact_information, payload["contact_information"])
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.agency.update",
                 target_entity="Agency",
                 target_id=agency.id,
             ).exists()
@@ -371,14 +481,14 @@ class AgencyModelAndViewTests(TestCase):
         mock_boto_client.assert_not_called()
 
     @patch("api.serializers.boto3.client")
-    def test_avatar_upload_rejects_oversized_dimensions(self, mock_boto_client):
+    def test_avatar_upload_rejects_oversized_dimensions_with_post(self, mock_boto_client):
         avatar = SimpleUploadedFile(
             "avatar.png",
             build_png_bytes(width=1, height=4097),
             content_type="image/png",
         )
         request = self._authenticate(
-            self.factory.patch(
+            self.factory.post(
                 "/api/auth/users/me/avatar/",
                 {"avatar": avatar},
                 format="multipart",
@@ -436,7 +546,7 @@ class AgencyModelAndViewTests(TestCase):
                 self.factory.get(f"/api/auth/agencies/{agency.id}/"),
                 user=user,
             )
-            response = AgencyRetrieveView.as_view()(request, id=agency.id)
+            response = AgencyRetrieveUpdateView.as_view()(request, id=agency.id)
 
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.data["id"], str(agency.id))
@@ -455,7 +565,7 @@ class AgencyModelAndViewTests(TestCase):
             user=self.civilian_user,
         )
 
-        response = AgencyRetrieveView.as_view()(request, id=agency.id)
+        response = AgencyRetrieveUpdateView.as_view()(request, id=agency.id)
 
         self.assertEqual(response.status_code, 403)
 
@@ -477,7 +587,7 @@ class AgencyModelAndViewTests(TestCase):
             self.factory.get(f"/api/auth/agencies/{active_agency.id}/"),
             user=self.civilian_user,
         )
-        detail_response = AgencyRetrieveView.as_view()(detail_request, id=active_agency.id)
+        detail_response = AgencyRetrieveUpdateView.as_view()(detail_request, id=active_agency.id)
 
         self.assertEqual(list_response.status_code, 403)
         self.assertEqual(detail_response.status_code, 403)
@@ -521,7 +631,7 @@ class AgencyModelAndViewTests(TestCase):
             self.factory.get(f"/api/auth/agencies/{active_agency.id}/"),
             user=self.directory_user,
         )
-        retrieve_response = AgencyRetrieveView.as_view()(retrieve_request, id=active_agency.id)
+        retrieve_response = AgencyRetrieveUpdateView.as_view()(retrieve_request, id=active_agency.id)
 
         self.assertEqual(retrieve_response.status_code, 200)
         self.assertEqual(retrieve_response.data["domain"], active_agency.domain)
@@ -662,5 +772,5 @@ class AgencyModelAndViewTests(TestCase):
         )
         self.assertEqual(
             resolve(reverse("agency-detail", kwargs={"id": agency.id})).func.view_class,
-            AgencyRetrieveView,
+            AgencyRetrieveUpdateView,
         )

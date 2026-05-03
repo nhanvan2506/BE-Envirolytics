@@ -31,9 +31,9 @@ def campaign_visibility_q(user) -> Q:
         return Q()
     return Q(
         status__in=(
-            Campaign.Status.PUBLISHED,
-            Campaign.Status.IN_PROGRESS,
-            Campaign.Status.COMPLETED,
+            "published",
+            "in_progress",
+            "completed",
         )
     ) | Q(creator_gov_id=getattr(user, "id", None))
 
@@ -81,7 +81,15 @@ def resolve_attachment_owner(attachment: Attachment):
 def can_read_attachment(user, attachment: Attachment) -> bool:
     if is_admin_user(user) or ids_match(getattr(user, "id", None), attachment.uploader_id):
         return True
-    return can_manage_attachment_owner(user, resolve_attachment_owner(attachment))
+
+    owner = resolve_attachment_owner(attachment)
+    if can_manage_attachment_owner(user, owner):
+        return True
+
+    campaign = resolve_owner_campaign(owner)
+    if not campaign:
+        return False
+    return visible_campaigns_for_user(user).filter(id=campaign.id).exists()
 
 
 def can_view_full_participant_profile(user, participant: Participant) -> bool:

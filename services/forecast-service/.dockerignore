@@ -1,10 +1,64 @@
+# Python caches and virtual environments
 venv/
+.venv/
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
+.coverage
+htmlcov/
+
+# Local editor and VCS files
 .git/
+.gitignore
 .idea/
 .vscode/
+*.swp
+*.swo
+
+# Local environment and runtime artifacts
+.env
+.env.*
+*.log
+debug.log
+db.sqlite3
+*.sqlite
+*.sqlite3
+celerybeat-schedule
+celerybeat.pid
+
+# Docker and compose files not needed inside the image
+docker-compose*.yml
+Dockerfile*
+.dockerignore
+
+# Build/package output
+build/
+dist/
+*.egg-info/
+
+# Local data, notebooks, and generated ML artifacts
+*.ipynb
+*.csv
+*.parquet
+*.feather
+*.nc
+*.grib
+*.grib2
+*.npy
+*.npz
+*.pt
+*.pth
+*.pkl
+*.joblib
+*.onnx
+*.h5
+*.keras
+
+# Runtime-generated forecast artifacts are mounted or produced by the service.
+models/
+incremental_learning/data/
+incremental_learning/air_incremental/models/
+incremental_learning/weather_incremental/buffers/
+incremental_learning/weather_incremental/models/

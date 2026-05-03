@@ -8,12 +8,12 @@ from typing import Any, cast
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import clear_url_caches, reverse
 from django.utils import timezone
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
@@ -23,11 +23,17 @@ from api.models import AuditEventOutbox, AuditLog, Attachment, Feedback, Feedbac
 from api.monitoring import MonitoringSummaryView, _get_database_dependency, _get_object_storage_dependency
 from api.permissions import IsAdmin, IsOwnerOrAdmin, normalize_author_role
 from api.serializers import FeedbackModerationSerializer, FeedbackSerializer
-from api.utils import calculate_file_hash, generate_file_key, validate_attachment_file
+from api.utils import (
+    calculate_file_hash,
+    generate_file_key,
+    generate_presigned_download_url,
+    validate_attachment_file,
+)
 import apps.settings as feedback_settings
 
 
 PRESIGNED_URL = "https://storage.example/download?X-Amz-Signature=test"
+PUBLIC_PRESIGNED_URL = "http://localhost:9000/feedback-tests/photo.jpg?X-Amz-Signature=test"
 
 
 def build_user(*, user_id=None, role="Civilian", **attrs):
@@ -179,6 +185,19 @@ class FeedbackModelConstraintTests(TestCase):
             audit.delete()
         with self.assertRaises(TypeError):
             AuditLog.objects.filter(id=audit.id).update(action_code="feedback.changed")
+
+
+class FeedbackAttachmentUrlTests(TestCase):
+    @patch("api.utils.get_s3_client")
+    def test_presigned_download_url_uses_external_minio_endpoint(self, mock_get_s3_client):
+        mock_get_s3_client.return_value.generate_presigned_url.return_value = PUBLIC_PRESIGNED_URL
+
+        url = cast(str, generate_presigned_download_url("attachments/photo.jpg", filename="photo.jpg"))
+
+        self.assertEqual(url, PUBLIC_PRESIGNED_URL)
+        self.assertIn("localhost:9000", url)
+        self.assertNotIn("minio:9000", url)
+        mock_get_s3_client.assert_called_once_with(endpoint_url="http://localhost:9000")
 
 
 class FeedbackSerializerValidationTests(TestCase):
@@ -643,7 +662,7 @@ class FeedbackAttachmentEndpointTests(TestCase):
         self.s3_patcher = patch("api.utils.get_s3_client")
         self.mock_get_s3_client = self.s3_patcher.start()
         self.addCleanup(self.s3_patcher.stop)
-        self.mock_get_s3_client.return_value.generate_presigned_url.return_value = PRESIGNED_URL
+        self.mock_get_s3_client.return_value.generate_presigned_url.return_value = PUBLIC_PRESIGNED_URL
 
     def test_attachment_list_returns_public_metadata_without_internal_keys(self):
         response = cast(
@@ -658,8 +677,11 @@ class FeedbackAttachmentEndpointTests(TestCase):
         self.assertEqual(attachment_data["owner_type"], "feedback")
         self.assertEqual(attachment_data["owner_id"], str(self.approved_feedback.id))
         self.assertEqual(attachment_data["uploaded_by"], str(self.owner_id))
-        self.assertEqual(attachment_data["file"], PRESIGNED_URL)
-        self.assertEqual(attachment_data["file_url"], PRESIGNED_URL)
+        self.assertEqual(attachment_data["file"], PUBLIC_PRESIGNED_URL)
+        self.assertEqual(attachment_data["file_url"], PUBLIC_PRESIGNED_URL)
+        self.assertIn("localhost:9000", attachment_data["file_url"])
+        self.assertNotIn("minio:9000", attachment_data["file_url"])
+        self.mock_get_s3_client.assert_called_with(endpoint_url="http://localhost:9000")
         self.assertNotIn("file_key", attachment_data)
         self.assertNotIn("file_hash", attachment_data)
 
@@ -700,12 +722,78 @@ class FeedbackAttachmentEndpointTests(TestCase):
         self.assertTrue(attachment.file_key.startswith(f"{self.approved_feedback.id}/"))
         mock_upload_file_to_s3.assert_called_once()
 
-    def test_upload_rejects_pending_feedback_before_storage_call(self):
+    @override_settings(
+        FEEDBACK_ATTACHMENT_ALLOWED_EXTENSIONS=[".jpg"],
+        FEEDBACK_ATTACHMENT_ALLOWED_MIME_TYPES=["image/jpeg"],
+        FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES=1024,
+    )
+    @patch("api.views.upload_file_to_s3")
+    def test_owner_can_upload_attachment_to_pending_feedback_with_mocked_s3(self, mock_upload_file_to_s3):
         self.client.force_authenticate(user=self.owner_user)
+        upload = SimpleUploadedFile("safe.jpg", b"\xff\xd8\xffabc", content_type="image/jpeg")
+
+        response = cast(
+            Response,
+            self.client.post(
+                reverse("attachment-upload", kwargs={"feedback_id": self.pending_feedback.id}),
+                {"file": upload},
+            ),
+        )
+
+        self.assertEqual(response.status_code, 201)
+        attachment = Attachment.objects.get(id=response.data["id"])
+        self.assertEqual(attachment.feedback_id, self.pending_feedback.id)
+        self.assertEqual(attachment.uploader_id, self.owner_id)
+        self.assertEqual(attachment.uploader_name_snapshot, "Owner User")
+        self.assertTrue(attachment.file_key.startswith(f"{self.pending_feedback.id}/"))
+        mock_upload_file_to_s3.assert_called_once()
+
+    @override_settings(
+        FEEDBACK_ATTACHMENT_ALLOWED_EXTENSIONS=[".jpg"],
+        FEEDBACK_ATTACHMENT_ALLOWED_MIME_TYPES=["image/jpeg"],
+        FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES=1024,
+    )
+    @patch("api.views.upload_file_to_s3")
+    def test_admin_can_upload_attachment_to_pending_feedback_with_mocked_s3(self, mock_upload_file_to_s3):
+        self.client.force_authenticate(user=self.admin_user)
+        upload = SimpleUploadedFile("safe.jpg", b"\xff\xd8\xffabc", content_type="image/jpeg")
+
+        response = cast(
+            Response,
+            self.client.post(
+                reverse("attachment-upload", kwargs={"feedback_id": self.pending_feedback.id}),
+                {"file": upload},
+            ),
+        )
+
+        self.assertEqual(response.status_code, 201)
+        attachment = Attachment.objects.get(id=response.data["id"])
+        self.assertEqual(attachment.feedback_id, self.pending_feedback.id)
+        self.assertEqual(attachment.uploader_id, self.admin_user.id)
+        self.assertEqual(attachment.uploader_name_snapshot, "Admin User")
+        self.assertTrue(attachment.file_key.startswith(f"{self.pending_feedback.id}/"))
+        mock_upload_file_to_s3.assert_called_once()
+
+    def test_non_owner_cannot_upload_attachment_to_pending_feedback_before_storage_call(self):
+        self.client.force_authenticate(user=self.other_user)
         upload = SimpleUploadedFile("safe.jpg", b"\xff\xd8\xffabc", content_type="image/jpeg")
         with patch("api.views.upload_file_to_s3") as mock_upload_file_to_s3:
             response = self.client.post(
                 reverse("attachment-upload", kwargs={"feedback_id": self.pending_feedback.id}),
+                {"file": upload},
+            )
+
+        self.assertEqual(response.status_code, 403)
+        mock_upload_file_to_s3.assert_not_called()
+
+    def test_owner_cannot_upload_attachment_to_deleted_feedback_before_storage_call(self):
+        deleted_feedback = create_feedback(author_id=self.owner_id, status="pending")
+        deleted_feedback.soft_delete(self.owner_id)
+        self.client.force_authenticate(user=self.owner_user)
+        upload = SimpleUploadedFile("safe.jpg", b"\xff\xd8\xffabc", content_type="image/jpeg")
+        with patch("api.views.upload_file_to_s3") as mock_upload_file_to_s3:
+            response = self.client.post(
+                reverse("attachment-upload", kwargs={"feedback_id": deleted_feedback.id}),
                 {"file": upload},
             )
 
@@ -718,7 +806,7 @@ class FeedbackAttachmentEndpointTests(TestCase):
         delete_response = self.client.delete(reverse("attachment-delete", kwargs={"id": self.attachment.id}))
 
         self.assertEqual(get_response.status_code, 200)
-        self.assertEqual(get_response.data["file_url"], PRESIGNED_URL)
+        self.assertEqual(get_response.data["file_url"], PUBLIC_PRESIGNED_URL)
         self.assertEqual(delete_response.status_code, 204)
         self.attachment.refresh_from_db()
         self.assertTrue(self.attachment.is_deleted)
@@ -845,6 +933,21 @@ class FeedbackMonitoringTests(TestCase):
         self.assertEqual(data["data_quality"]["indicators"]["closed_without_moderated_at"], 1)
         self.assertEqual(data["quality_summary"]["flagged_count"], 1)
 
+    @override_settings(MONITORING_SERVICE_TOKEN="service-token")
+    def test_monitoring_summary_accepts_service_token(self):
+        client = APIClient()
+
+        response = cast(
+            Response,
+            client.get(
+                self.url,
+                HTTP_AUTHORIZATION="Bearer service-token",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["service_name"], "feedback-service")
+
     @patch(
         "api.monitoring._get_database_dependency",
         return_value={"status": "unhealthy", "latency_ms": None, "error": "database_health_check_failed"},
@@ -962,18 +1065,87 @@ class FeedbackAuditAndSecurityTests(TestCase):
         self.assertEqual(get_client_ip(trusted_request), "203.0.113.10")
         self.assertEqual(get_client_ip(untrusted_request), "198.51.100.1")
 
-    @override_settings(FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED=False)
-    def test_cookie_fallback_is_disabled_by_default(self):
+    def test_cookie_token_authenticates_user(self):
         request = self.factory.get("/", HTTP_COOKIE="access_token=abc")
         auth = MicroserviceJWTAuthentication()
 
-        self.assertIsNone(auth.authenticate(request))
+        with patch.object(
+            auth,
+            "get_validated_token",
+            return_value={"user_id": self.owner_id, "username": "owner", "role": "Civilian"},
+        ):
+            user, validated_token = auth.authenticate(request)
 
-    def test_jwt_config_fails_closed_without_asymmetric_verifying_key(self):
-        with self.assertRaises(ImproperlyConfigured):
-            feedback_settings.validate_jwt_configuration("HS256", "secret")
-        with self.assertRaises(ImproperlyConfigured):
-            feedback_settings.validate_jwt_configuration("RS256", "")
+        self.assertEqual(user.id, self.owner_id)
+        self.assertEqual(user.username, "owner")
+        self.assertEqual(user.role, "Civilian")
+        self.assertEqual(validated_token["user_id"], self.owner_id)
+
+    def test_debug_settings_trust_local_frontend_for_cookie_csrf(self):
+        self.assertIn("http://localhost:5173", feedback_settings.CORS_ALLOWED_ORIGINS)
+        self.assertIn("http://localhost:5173", feedback_settings.CSRF_TRUSTED_ORIGINS)
+
+    def test_cookie_post_accepts_matching_csrf_cookie_and_header_from_local_frontend(self):
+        csrf_token = "a" * 32
+        request = self.factory.post(
+            "/",
+            {"text": "test"},
+            HTTP_COOKIE=f"access_token=abc; csrftoken={csrf_token}",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        auth = MicroserviceJWTAuthentication()
+
+        with patch.object(
+            auth,
+            "get_validated_token",
+            return_value={"user_id": self.owner_id, "username": "owner", "role": "Civilian"},
+        ) as mock_validate:
+            user, validated_token = auth.authenticate(request)
+
+        mock_validate.assert_called_once()
+        self.assertEqual(user.id, self.owner_id)
+        self.assertEqual(validated_token["user_id"], self.owner_id)
+
+    def test_cookie_post_csrf_failure_preserves_permission_denied(self):
+        auth = MicroserviceJWTAuthentication()
+        cases = [
+            (self.factory.post("/", {"text": "test"}, HTTP_COOKIE="access_token=abc"), "missing csrf"),
+            (
+                self.factory.post(
+                    "/",
+                    {"text": "test"},
+                    HTTP_COOKIE="access_token=abc; csrftoken=expected-csrf-token",
+                    HTTP_X_CSRFTOKEN="wrong-csrf-token",
+                ),
+                "invalid csrf",
+            ),
+        ]
+
+        for request, label in cases:
+            with self.subTest(label=label):
+                with patch.object(auth, "get_validated_token") as mock_validate:
+                    with self.assertRaises(PermissionDenied) as raised:
+                        auth.authenticate(request)
+
+                mock_validate.assert_not_called()
+                self.assertIn("Request verification failed", str(raised.exception))
+                self.assertNotIn("Token validation failed", str(raised.exception))
+
+    def test_invalid_token_preserves_authentication_failed_status(self):
+        request = self.factory.get("/", HTTP_COOKIE="access_token=invalid-token")
+        auth = MicroserviceJWTAuthentication()
+
+        with patch.object(auth, "get_validated_token", side_effect=AuthenticationFailed("Invalid token.")):
+            with self.assertRaises(AuthenticationFailed) as raised:
+                auth.authenticate(request)
+
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertIn("Invalid token", str(raised.exception))
+        self.assertNotIn("Token validation failed", str(raised.exception))
+
+    def test_jwt_config_uses_runtime_signing_key_setting(self):
+        self.assertEqual(feedback_settings.SIMPLE_JWT["SIGNING_KEY"], feedback_settings.JWT_SIGNING_KEY)
 
     @patch("api.authentication.MicroserviceJWTAuthentication.get_header", side_effect=RuntimeError("raw jwt secret"))
     def test_jwt_authentication_returns_generic_unexpected_error(self, _mock_get_header):

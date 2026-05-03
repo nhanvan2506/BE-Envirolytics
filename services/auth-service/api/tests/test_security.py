@@ -5,7 +5,10 @@ from io import BytesIO
 from uuid import uuid4
 from unittest.mock import Mock, patch
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import SystemCheckError
@@ -38,7 +41,7 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,
@@ -144,12 +147,50 @@ class SecurityHelperTests(TestCase):
         self.assertFalse(should_enforce_csrf(request))
 
 class SettingsValidationTests(TestCase):
+    def _generate_private_and_public_key_pair(self):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        private_pem = private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("utf-8")
+        public_pem = private_key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode("utf-8")
+        return private_pem, public_pem
+
     @override_settings(DEBUG=False, MONITORING_SERVICE_TOKEN_REQUIRED=True, MONITORING_SERVICE_TOKEN="")
     def test_missing_required_monitoring_token_is_detectable(self):
         from django.conf import settings
 
         self.assertTrue(settings.MONITORING_SERVICE_TOKEN_REQUIRED)
         self.assertFalse(settings.MONITORING_SERVICE_TOKEN)
+
+    def test_auth_jwt_configuration_accepts_matching_asymmetric_key_pair(self):
+        from apps.settings import validate_auth_jwt_configuration
+
+        private_pem, public_pem = self._generate_private_and_public_key_pair()
+
+        validate_auth_jwt_configuration("RS256", private_pem, public_pem)
+
+    def test_auth_jwt_configuration_rejects_mismatched_key_pair(self):
+        from apps.settings import validate_auth_jwt_configuration
+
+        private_pem, _ = self._generate_private_and_public_key_pair()
+        _, mismatched_public_pem = self._generate_private_and_public_key_pair()
+
+        with self.assertRaises(ImproperlyConfigured) as raised:
+            validate_auth_jwt_configuration("RS256", private_pem, mismatched_public_pem)
+
+        self.assertIn("JWT_PUBLIC_KEY must match JWT_PRIVATE_KEY", str(raised.exception))
+
+    def test_auth_jwt_configuration_rejects_missing_asymmetric_keys(self):
+        from apps.settings import validate_auth_jwt_configuration
+
+        with self.assertRaises(ImproperlyConfigured):
+            validate_auth_jwt_configuration("RS256", "", "")
+
 
 class KafkaAuditSignatureTests(TestCase):
     def _build_payload(self):

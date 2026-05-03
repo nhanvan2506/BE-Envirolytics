@@ -38,7 +38,7 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,
@@ -388,6 +388,18 @@ class AdminSummaryContractTests(TestCase):
             "/api/auth/admin/logs/centralized/?"
             f"start_date={(self.now - timedelta(days=1)).isoformat()}"
             f"&end_date={(self.now + timedelta(days=1)).isoformat()}"
+            f"{separator}{query_string}"
+        )
+        request = self.factory.get(path)
+        force_authenticate(request, user=self.admin_user)
+        return request
+
+    def _created_to_only_logs_request(self, query_string=""):
+        separator = "&" if query_string else ""
+        path = (
+            "/api/auth/admin/logs/centralized/?"
+            f"created_from={(self.now - timedelta(days=1)).isoformat()}"
+            f"&created_to={(self.now + timedelta(days=1)).isoformat()}"
             f"{separator}{query_string}"
         )
         request = self.factory.get(path)
@@ -966,6 +978,78 @@ class AdminSummaryContractTests(TestCase):
         self.assertEqual(record["changes_json"]["nested"]["password"], "[REDACTED]")
         self.assertEqual(record["changes_json"]["nested"]["api_key"], "[REDACTED]")
         self.assertEqual(record["changes_json"]["nested"]["items"][0]["authorization"], "[REDACTED]")
+
+    def test_build_admin_centralized_logs_payload_enriches_user_identity_fields(self):
+        self.inactive_user.deleted_at = self.now
+        self.inactive_user.save(update_fields=["deleted_at", "updated_at"])
+        session_log = AuditLog.objects.create(
+            service_name="auth-service",
+            actor_id=self.inactive_user.id,
+            action_code="auth.login.success",
+            target_entity="UserSession",
+            target_id=str(uuid4()),
+            changes_json={},
+            ip_address=None,
+        )
+        password_log = AuditLog.objects.create(
+            service_name="auth-service",
+            actor_id=self.admin_user.id,
+            action_code="auth.password_change",
+            target_entity="User",
+            target_id=str(self.inactive_user.id),
+            changes_json={},
+            ip_address=None,
+        )
+
+        payload = build_admin_centralized_logs_payload(request=self._centralized_logs_request(), include_records=True)
+        records_by_id = {record["id"]: record for record in payload["records"]}
+
+        self.assertEqual(
+            records_by_id[str(session_log.id)]["actor_email"],
+            self.inactive_user.email,
+        )
+        self.assertIsNone(records_by_id[str(session_log.id)]["target_email"])
+        self.assertEqual(
+            records_by_id[str(password_log.id)]["actor_email"],
+            self.admin_user.email,
+        )
+        self.assertEqual(
+            records_by_id[str(password_log.id)]["target_email"],
+            self.inactive_user.email,
+        )
+
+    def test_build_admin_centralized_logs_payload_filters_created_aliases(self):
+        old_log = AuditLog.objects.create(
+            service_name="auth-service",
+            actor_id=self.admin_user.id,
+            action_code="auth.audit.old",
+            target_entity="AuditLog",
+            target_id="old-log",
+            changes_json={},
+            ip_address=None,
+        )
+        current_log = AuditLog.objects.create(
+            service_name="auth-service",
+            actor_id=self.admin_user.id,
+            action_code="auth.audit.current",
+            target_entity="AuditLog",
+            target_id="current-log",
+            changes_json={},
+            ip_address=None,
+        )
+        AuditLog.objects.filter(pk=old_log.pk).update(
+            created_at=self.now - timedelta(days=2)
+        )
+        AuditLog.objects.filter(pk=current_log.pk).update(created_at=self.now)
+
+        payload = build_admin_centralized_logs_payload(
+            request=self._created_to_only_logs_request(),
+            include_records=True,
+        )
+        returned_ids = {record["id"] for record in payload["records"]}
+
+        self.assertIn(str(current_log.id), returned_ids)
+        self.assertNotIn(str(old_log.id), returned_ids)
 
     def test_build_admin_centralized_logs_payload_uses_materialized_service_records(self):
         shared_created_at = self.now - timedelta(minutes=2)

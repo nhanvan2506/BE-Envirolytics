@@ -38,7 +38,7 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,

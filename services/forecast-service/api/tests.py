@@ -1,5 +1,6 @@
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -12,6 +13,13 @@ from api.views import HealthCheckView
 
 
 class ForecastRoutingTests(TestCase):
+    def test_metrics_route_returns_prometheus_payload(self):
+        response = self.client.get("/metrics")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/plain", response["Content-Type"])
+        self.assertContains(response, "python_info", status_code=200)
+
     def test_admin_monitoring_route_resolves(self):
         self.assertEqual(
             resolve(reverse("admin-monitoring-summary")).func.view_class,
@@ -104,16 +112,23 @@ class ForecastMonitoringSummaryTests(TestCase):
     def test_model_inventory_detects_existing_deep_learning_artifact(self):
         from api.monitoring import _build_model_inventory
 
-        inventory = _build_model_inventory()
+        with TemporaryDirectory() as model_dir:
+            artifact_path = Path(model_dir) / "lstm_incremental.pth"
+            artifact_path.write_bytes(b"test-artifact")
+
+            with patch("api.monitoring.MODEL_DIRECTORIES", (Path(model_dir),)):
+                inventory = _build_model_inventory()
 
         self.assertEqual(inventory["dependency_status"], "healthy")
-        self.assertGreaterEqual(inventory["available_models"], 1)
+        self.assertEqual(inventory["available_models"], 1)
         self.assertEqual(inventory["latest_model_available"], 1)
         self.assertEqual(inventory["latest_model_filename"], "lstm_incremental.pth")
-        self.assertTrue(Path(inventory["latest_model_path"]).exists())
+        self.assertEqual(Path(inventory["latest_model_path"]).name, "lstm_incremental.pth")
 
     def test_monitoring_summary_degrades_when_model_artifacts_are_missing(self):
-        response = self.client.get(reverse("admin-monitoring-summary"))
+        with TemporaryDirectory() as model_dir:
+            with patch("api.monitoring.MODEL_DIRECTORIES", (Path(model_dir),)):
+                response = self.client.get(reverse("admin-monitoring-summary"))
 
         self.assertEqual(response.status_code, 200)
         data = response.json()

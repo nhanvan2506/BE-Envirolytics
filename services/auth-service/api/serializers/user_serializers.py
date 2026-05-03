@@ -12,6 +12,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
+from ..avatar_urls import build_user_avatar_url
 from ..models import Agency, AuditLog, User, VerifyToken
 from .common_validators import *
 
@@ -366,21 +367,19 @@ class UserUpdatePasswordSerializer(serializers.ModelSerializer):
     """
     User Password Update Serializer.
 
-    Dedicated serializer for securely updating user passwords.
+    Dedicated serializer for securely updating authenticated user passwords.
     Ensures password fields are write-only and properly validated.
-
-    Attributes:
-        password (CharField): Write-only field for new password (min 8 chars)
-
-    Fields:
-        password: New password (write-only, min 8 characters)
-
-    Notes:
-        - Password is never returned in responses (write_only=True)
-        - Password is automatically hashed during update
-        - Old password validation should be handled at the view level
     """
 
+    current_password = serializers.CharField(
+        required=True,
+        allow_blank=True,
+        write_only=True,
+        error_messages={
+            "required": "Current password is required.",
+            "null": "Current password is required.",
+        },
+    )
     password = serializers.CharField(
         required=True,
         allow_blank=True,
@@ -390,32 +389,45 @@ class UserUpdatePasswordSerializer(serializers.ModelSerializer):
             "null": "Password is required.",
         },
     )
+    confirm_password = serializers.CharField(
+        required=True,
+        allow_blank=True,
+        write_only=True,
+        error_messages={
+            "required": "Confirm password is required.",
+            "null": "Confirm password is required.",
+        },
+    )
 
     class Meta:
         model = User
         fields = [
+            "current_password",
             "password",
+            "confirm_password",
         ]
+
+    def validate_current_password(self, value):
+        validate_login_password_value(value)
+        if not self.instance or not self.instance.check_password(value):
+            raise serializers.ValidationError("Current password is incorrect.")
+        return value
 
     def validate_password(self, value):
         return validate_password_value(value)
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get("password") != attrs.get("confirm_password"):
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match."}
+            )
+        return attrs
+
     def update(self, instance, validated_data):
-        """
-        Update user password.
-
-        Securely updates the user's password using Django's set_password()
-        method which automatically hashes the password.
-
-        Args:
-            instance (User): The user instance to update
-            validated_data (dict): Validated data containing new 'password'
-
-        Returns:
-            User: The updated user instance with new password saved
-        """
+        """Securely update the user's password."""
         instance.set_password(validated_data["password"])
-        instance.save()
+        instance.save(update_fields=["password", "updated_at"])
         return instance
 
 
@@ -553,20 +565,16 @@ class UserReadSerializer(serializers.ModelSerializer):
         last_name: User's last name
         phone: User's phone number
         region_id: Geographic region identifier
+        role: User's database-backed authorization role
+        status: User's database-backed account status
         avatar_url: Full URL to user's avatar image (or None if not set)
         created_at: User account creation timestamp
         updated_at: User profile last update timestamp
 
     Notes:
-        - This serializer does not include sensitive fields like password or status
-        - Avatar URLs are dynamically generated using MINIO_ENDPOINT_EXTERNAL
-        - Bucket access is configured publicly via MinIO permissions in docker-compose
+        - This serializer does not include sensitive fields like password
+        - Avatar URLs point to the authenticated avatar API endpoint
         - Suitable for user profile API endpoints and user list endpoints
-
-    Configuration:
-        Uses environment variables for avatar URL generation:
-        - MINIO_ENDPOINT_EXTERNAL: External URL for avatar access (default: http://localhost:9000)
-        - MINIO_BUCKET_IAM: Bucket name for avatars (default: iam)
     """
 
     avatar_url = serializers.SerializerMethodField()
@@ -581,38 +589,13 @@ class UserReadSerializer(serializers.ModelSerializer):
             "last_name",
             "phone",
             "region_id",
+            "role",
+            "status",
             "avatar_url",
             "created_at",
             "updated_at",
         ]
 
     def get_avatar_url(self, obj):
-        """
-        Generate the full S3 URL for the user's avatar.
-
-        Constructs the publicly accessible URL for the avatar image stored
-        in MinIO S3. Uses external endpoint forclient/browser access.
-        Returns None if no avatar has been uploaded.
-
-        Args:
-            obj (User): The user instance
-
-        Returns:
-            str: Full S3 URL to the avatar image
-                Example: http://localhost:9000/iam/<user_uuid>/<filename>
-            None: If user has no avatar (avatar_key is empty or None)
-
-        Configuration:
-            Uses MINIO_ENDPOINT_EXTERNAL and MINIO_BUCKET_IAM from environment variables
-            - MINIO_ENDPOINT_EXTERNAL: http://localhost:9000 (default for local development)
-              For production, set to your public MinIO domain
-            - MINIO_BUCKET_IAM: iam (default bucket name)
-
-        Notes:
-            - Assumes MinIO bucket is publicly accessible (set via MinIO permissions)
-            - In docker-compose.yaml, the 'iam' bucket is set to public download access
-            - URL format: {MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{avatar_key}
-        """
-        if obj.avatar_key:
-            return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{obj.avatar_key}"
-        return None
+        """Generate the authenticated API URL for the user's avatar image."""
+        return build_user_avatar_url(obj, request=self.context.get("request"))

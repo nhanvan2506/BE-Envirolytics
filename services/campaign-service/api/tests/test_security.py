@@ -11,13 +11,13 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from api.authentication import MicroserviceJWTAuthentication
 from api.audit import build_instance_snapshot, log_audit_event
-from api.models import Activity, Attachment, AuditLog, AuditOutbox, Campaign, Participant
+from api.models import Activity, Attachment, AuditLog, Campaign, Participant
 from api.serializers import AttachmentReadSerializer, AttachmentUploadSerializer
 from api.utils import _build_content_disposition, upload_file_to_s3
 from api.views import activity_views, attachment_views, campaign_views, participation_views
@@ -228,26 +228,6 @@ class CampaignSecurityRegressionTests(TestCase):
         self.assertIn('filename="nh__report_.pdf"', disposition)
         self.assertIn("filename*=UTF-8''%E1%BA%A3nh__report_.pdf", disposition)
 
-    @patch("api.audit.publish_audit_log_event", return_value=False)
-    def test_audit_outbox_records_pending_without_sync_publish(self, mock_publish):
-        audit_log = log_audit_event(
-            request=None,
-            actor_id=self.owner_id,
-            action_code="campaign.updated",
-            target_entity="campaign",
-            target_id=self.campaign.id,
-            changes_json={"status": {"before": "draft", "after": "published"}},
-        )
-
-        mock_publish.assert_not_called()
-        outbox_entry = AuditOutbox.objects.get(audit_log=audit_log)
-        self.assertEqual(outbox_entry.status, AuditOutbox.STATUS_PENDING)
-        self.assertEqual(outbox_entry.attempts, 0)
-        self.assertIsNone(outbox_entry.last_attempt_at)
-        self.assertEqual(outbox_entry.payload["id"], str(audit_log.id))
-        self.assertEqual(outbox_entry.payload["event_id"], str(outbox_entry.event_id))
-        self.assertEqual(outbox_entry.payload["target_id"], str(self.campaign.id))
-
     def test_capacity_is_enforced(self):
         Participant.objects.create(
             activity=self.activity,
@@ -338,14 +318,14 @@ class CampaignSecurityRegressionTests(TestCase):
         self.assertIsNotNone(participant.left_at)
 
     def test_participant_delete_cannot_bypass_cancel_eligibility_for_owner(self):
-        self.activity.status = Activity.Status.IN_PROGRESS
+        self.activity.status = "in_progress"
         self.activity.start_at = self.today - timedelta(days=1)
         self.activity.end_at = self.today + timedelta(days=1)
         self.activity.save(update_fields=["status", "start_at", "end_at"])
         participant = Participant.objects.create(
             activity=self.activity,
             user_id=self.other_id,
-            status=Participant.Status.APPROVED,
+            status="approved",
             description="Joined",
         )
         request = self.factory.delete(
@@ -367,18 +347,18 @@ class CampaignSecurityRegressionTests(TestCase):
         response.render()
         self.assertEqual(response.status_code, 400)
         participant.refresh_from_db()
-        self.assertEqual(participant.status, Participant.Status.APPROVED)
+        self.assertEqual(participant.status, "approved")
         self.assertIsNone(participant.left_at)
 
     def test_admin_delete_override_cancels_and_audits_override(self):
-        self.activity.status = Activity.Status.IN_PROGRESS
+        self.activity.status = "in_progress"
         self.activity.start_at = self.today - timedelta(days=1)
         self.activity.end_at = self.today + timedelta(days=1)
         self.activity.save(update_fields=["status", "start_at", "end_at"])
         participant = Participant.objects.create(
             activity=self.activity,
             user_id=self.other_id,
-            status=Participant.Status.APPROVED,
+            status="approved",
             description="Joined",
         )
         request = self.factory.delete(
@@ -400,7 +380,7 @@ class CampaignSecurityRegressionTests(TestCase):
         response.render()
         self.assertEqual(response.status_code, 204)
         participant.refresh_from_db()
-        self.assertEqual(participant.status, Participant.Status.CANCELLED)
+        self.assertEqual(participant.status, "cancelled")
         audit_log = AuditLog.objects.filter(action_code="campaign.participant.cancel.override").latest("created_at")
         self.assertIn("override", audit_log.changes_json)
 
@@ -452,36 +432,6 @@ class CampaignSecurityRegressionTests(TestCase):
         self.assertNotIn("deleted_by_id", data)
         self.assertNotIn("file_url", data)
 
-    def test_audit_snapshot_uses_safe_entity_allowlists(self):
-        participant = Participant.objects.create(
-            activity=self.activity,
-            user_id=self.other_id,
-            user_name="Sensitive Name",
-            user_email="sensitive@example.com",
-            status=Participant.Status.PENDING,
-            description="Sensitive description",
-        )
-        attachment = Attachment.objects.create(
-            owner_type=ContentType.objects.get_for_model(Campaign),
-            owner_id=self.campaign.id,
-            file_key="campaign/private.pdf",
-            file_name="private.pdf",
-            file_size=100,
-            mime_type="application/pdf",
-            file_hash="hash",
-            uploader_id=self.owner_id,
-            uploader_name_snapshot="Owner User",
-        )
-
-        participant_snapshot = build_instance_snapshot(participant)
-        attachment_snapshot = build_instance_snapshot(attachment)
-
-        self.assertEqual(set(participant_snapshot), {"id", "activity_id", "status", "joined_at", "left_at"})
-        self.assertNotIn("user_email", participant_snapshot)
-        self.assertNotIn("description", participant_snapshot)
-        self.assertNotIn("file_key", attachment_snapshot)
-        self.assertNotIn("file_hash", attachment_snapshot)
-
     def test_campaign_visibility_filters_drafts_for_non_owner(self):
         draft = Campaign.objects.create(
             creator_gov_id=self.owner_id,
@@ -491,7 +441,7 @@ class CampaignSecurityRegressionTests(TestCase):
             start_at=self.today + timedelta(days=1),
             end_at=self.today + timedelta(days=2),
             region_id=1,
-            status=Campaign.Status.DRAFT,
+            status="draft",
             categories="community",
         )
         request = self.factory.get(reverse("campaign-list"))
@@ -512,7 +462,7 @@ class CampaignSecurityRegressionTests(TestCase):
             start_at=self.today + timedelta(days=1),
             end_at=self.today + timedelta(days=2),
             region_id=1,
-            status=Campaign.Status.DRAFT,
+            status="draft",
             categories="community",
         )
         owner_request = self.factory.get(reverse("campaign-list"))
@@ -538,7 +488,7 @@ class CampaignSecurityRegressionTests(TestCase):
             start_at=self.today + timedelta(days=1),
             end_at=self.today + timedelta(days=4),
             region_id=1,
-            status=Campaign.Status.DRAFT,
+            status="draft",
             categories="community",
         )
         draft_activity = Activity.objects.create(
@@ -547,7 +497,7 @@ class CampaignSecurityRegressionTests(TestCase):
             description="Hidden activity",
             max_participants=10,
             category="environment",
-            status=Activity.Status.OPEN,
+            status="open",
             start_at=self.today + timedelta(days=2),
             end_at=self.today + timedelta(days=3),
         )
@@ -586,7 +536,7 @@ class CampaignSecurityRegressionTests(TestCase):
             start_at=self.today + timedelta(days=1),
             end_at=self.today + timedelta(days=4),
             region_id=1,
-            status=Campaign.Status.DRAFT,
+            status="draft",
             categories="community",
         )
         blocked_cases.append(
@@ -596,7 +546,7 @@ class CampaignSecurityRegressionTests(TestCase):
                 description="Blocked by campaign status",
                 max_participants=10,
                 category="environment",
-                status=Activity.Status.OPEN,
+                status="open",
                 start_at=self.today + timedelta(days=2),
                 end_at=self.today + timedelta(days=3),
             )
@@ -608,7 +558,7 @@ class CampaignSecurityRegressionTests(TestCase):
                 description="Blocked by activity status",
                 max_participants=10,
                 category="environment",
-                status=Activity.Status.PLANNED,
+                status="planned",
                 start_at=self.today + timedelta(days=2),
                 end_at=self.today + timedelta(days=3),
             )
@@ -620,7 +570,7 @@ class CampaignSecurityRegressionTests(TestCase):
                 description="Blocked by end date",
                 max_participants=10,
                 category="environment",
-                status=Activity.Status.OPEN,
+                status="open",
                 start_at=self.today - timedelta(days=3),
                 end_at=self.today - timedelta(days=2),
             )
@@ -642,11 +592,11 @@ class CampaignSecurityRegressionTests(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertFalse(Participant.objects.filter(activity=activity, user_id=self.other_id).exists())
 
-    def test_cancelled_participant_rejoin_writes_audit_and_outbox(self):
+    def test_cancelled_participant_rejoin_writes_audit(self):
         participant = Participant.objects.create(
             activity=self.activity,
             user_id=self.other_id,
-            status=Participant.Status.CANCELLED,
+            status="cancelled",
             description="Previous join",
             left_at=timezone.now(),
         )
@@ -664,34 +614,10 @@ class CampaignSecurityRegressionTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         participant.refresh_from_db()
-        self.assertEqual(participant.status, Participant.Status.PENDING)
+        self.assertEqual(participant.status, "pending")
         self.assertIsNone(participant.left_at)
         audit_log = AuditLog.objects.filter(action_code="campaign.participant.rejoin").latest("created_at")
         self.assertEqual(audit_log.target_id, str(participant.id))
-        self.assertTrue(AuditOutbox.objects.filter(audit_log=audit_log).exists())
-
-    def test_campaign_categories_accept_list_input_and_expose_codes(self):
-        request = self.factory.post(
-            reverse("campaign-create"),
-            {
-                "title": "Multi Category",
-                "description": "Campaign with multiple categories",
-                "start_at": self.today + timedelta(days=2),
-                "end_at": self.today + timedelta(days=5),
-                "region_id": 1,
-                "categories": ["community", "environment"],
-            },
-            format="json",
-        )
-        force_authenticate(request, user=self.owner_user)
-        response = cast(Response, campaign_views.CampaignCreateView.as_view()(request))
-        response.render()
-
-        self.assertEqual(response.status_code, 201)
-        campaign = Campaign.objects.get(title="Multi Category")
-        self.assertEqual(campaign.categories, "community,environment")
-        self.assertEqual(response.data["categories"], "community,environment")
-        self.assertEqual(response.data["category_codes"], ["community", "environment"])
 
     def test_audit_log_list_is_paginated(self):
         for index in range(55):
@@ -717,3 +643,55 @@ class CampaignSecurityRegressionTests(TestCase):
             with self.assertRaises(AuthenticationFailed) as exc:
                 auth.authenticate(request)
         self.assertEqual(str(exc.exception.detail), "Invalid authentication credentials.")
+
+    def test_cookie_post_csrf_failure_is_not_converted_to_authentication_failed(self):
+        auth = MicroserviceJWTAuthentication()
+        request = self.factory.post(
+            reverse("attachment-upload"),
+            {"owner_type": "campaign", "owner_id": str(self.campaign.id)},
+            HTTP_COOKIE="access_token=token",
+        )
+        with patch.object(auth, "get_validated_token", return_value={"user_id": str(self.owner_id)}):
+            with self.assertRaises(PermissionDenied):
+                auth.authenticate(request)
+
+    def test_cookie_post_csrf_allows_localhost_origin_in_debug(self):
+        from django.middleware.csrf import _get_new_csrf_string
+        from django.test import override_settings
+
+        auth = MicroserviceJWTAuthentication()
+        csrf_token = _get_new_csrf_string()
+        request = self.factory.post(
+            reverse("campaign-create"),
+            {
+                "title": "New campaign",
+                "description": "New campaign description",
+                "region_id": 1,
+                "categories": "community",
+                "start_at": self.today + timedelta(days=1),
+                "end_at": self.today + timedelta(days=2),
+            },
+            format="json",
+            HTTP_COOKIE=f"access_token=token; csrftoken={csrf_token}",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+
+        with override_settings(
+            DEBUG=True,
+            CSRF_TRUSTED_ORIGINS=[
+                "http://localhost",
+                "http://localhost:5173",
+                "http://127.0.0.1",
+                "http://127.0.0.1:5173",
+            ],
+        ):
+            with patch.object(
+                auth,
+                "get_validated_token",
+                return_value={"user_id": str(self.owner_id), "role": "LocalGovernment"},
+            ):
+                user, _ = auth.authenticate(request)
+
+        self.assertEqual(str(user.id), str(self.owner_id))
+        self.assertEqual(user.role, "LocalGovernment")

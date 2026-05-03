@@ -88,6 +88,7 @@ REST_FRAMEWORK = {
 
 EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=False)
 EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=False)
+MONITORING_SERVICE_TOKEN = env("MONITORING_SERVICE_TOKEN", default="")
 ATTACHMENT_MAX_UPLOAD_SIZE_BYTES = env.int("ATTACHMENT_MAX_UPLOAD_SIZE_BYTES", default=5 * 1024 * 1024)
 ATTACHMENT_ALLOWED_EXTENSIONS = env.list(
     "ATTACHMENT_ALLOWED_EXTENSIONS",
@@ -168,9 +169,8 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": env("JWT_ALGORITHM", default="RS256"),
-    "SIGNING_KEY": "",
-    "VERIFYING_KEY": env("JWT_PUBLIC_KEY"),
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": SECRET_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -346,8 +346,20 @@ CORS_ALLOW_HEADERS = [
     "x-requested-with",
 ]
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://envirolytics.app",
-    "https://www.envirolytics.app",
-    "https://api.envirolytics.app",
-]
+CSRF_TRUSTED_ORIGINS = env.list(
+    "CSRF_TRUSTED_ORIGINS",
+    default=(
+        [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+        ]
+        if DEBUG
+        else [
+            "https://envirolytics.app",
+            "https://www.envirolytics.app",
+            "https://api.envirolytics.app",
+        ]
+    ),
+)

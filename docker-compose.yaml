@@ -127,29 +127,31 @@ services:
             retries: 5
 
     # --- SOLUTIONS DATABASE ---
-    solutions-db:
-        image: postgres:17-alpine
-        container_name: solutions-db
-        restart: unless-stopped
-        environment:
-            POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
-            POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
-        volumes:
-            - solutions_db_data:/var/lib/postgresql/data
-        networks:
-            - app-network
-        ports:
-            - '5437:5432'
-        healthcheck:
-            test:
-                [
-                    'CMD-SHELL',
-                    'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
-                ]
-            interval: 5s
-            timeout: 5s
-            retries: 5
+    # Temporarily disabled: solutions-service currently runs without a database or migrations.
+    # Re-enable this block together with solutions-migrate and the solutions-service DB env/depends_on entries.
+    # solutions-db:
+    #     image: postgres:17-alpine
+    #     container_name: solutions-db
+    #     restart: unless-stopped
+    #     environment:
+    #         POSTGRES_DB: ${SOLUTIONS_DB_NAME:-solutions_db}
+    #         POSTGRES_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+    #         POSTGRES_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+    #     volumes:
+    #         - solutions_db_data:/var/lib/postgresql/data
+    #     networks:
+    #         - app-network
+    #     ports:
+    #         - '5437:5432'
+    #     healthcheck:
+    #         test:
+    #             [
+    #                 'CMD-SHELL',
+    #                 'pg_isready -U ${SOLUTIONS_DB_USER:-solutions_user} -d ${SOLUTIONS_DB_NAME:-solutions_db}',
+    #             ]
+    #         interval: 5s
+    #         timeout: 5s
+    #         retries: 5
 
     # --- KAFKA (KRaft mode, no Zookeeper) ---
     kafka:
@@ -243,7 +245,6 @@ services:
             DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
@@ -307,7 +308,6 @@ services:
             DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
@@ -343,7 +343,6 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
@@ -363,35 +362,37 @@ services:
         command: /app/start-migrate.sh
 
     # --- SOLUTIONS MIGRATION SERVICE ---
-    solutions-migrate:
-        build:
-            context: .
-            dockerfile: ./services/solutions-service/Dockerfile
-        container_name: solutions-migrate
-        restart: 'no'
-        environment:
-            DEBUG: ${DEBUG:-True}
-            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
-            DB_ENGINE: django.db.backends.postgresql
-            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
-            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
-            DB_HOST: solutions-db
-            DB_PORT: 5432
-            FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
-            SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
-            SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
-            GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in local shell or env file when SOLUTIONS_LLM_PROVIDER is groq}
-            GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
-        volumes:
-            - ./services/solutions-service:/app
-            - ./shared:/app/shared
-        depends_on:
-            solutions-db:
-                condition: service_healthy
-        networks:
-            - app-network
-        command: /app/start-migrate.sh
+    # Temporarily disabled: solutions-service currently runs without a database or migrations.
+    # Re-enable this block together with solutions-db and the solutions-service DB env/depends_on entries.
+    # solutions-migrate:
+    #     build:
+    #         context: .
+    #         dockerfile: ./services/solutions-service/Dockerfile
+    #     container_name: solutions-migrate
+    #     restart: 'no'
+    #     environment:
+    #         DEBUG: ${DEBUG:-True}
+    #         SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+    #         DB_ENGINE: django.db.backends.postgresql
+    #         DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+    #         DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+    #         DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+    #         DB_HOST: solutions-db
+    #         DB_PORT: 5432
+    #         FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
+    #         SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
+    #         SOLUTIONS_LLM_PROVIDER: ${SOLUTIONS_LLM_PROVIDER:-groq}
+    #         GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in local shell or env file when SOLUTIONS_LLM_PROVIDER is groq}
+    #         GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-llama-3.1-8b-instant}
+    #     volumes:
+    #         - ./services/solutions-service:/app
+    #         - ./shared:/app/shared
+    #     depends_on:
+    #         solutions-db:
+    #             condition: service_healthy
+    #     networks:
+    #         - app-network
+    #     command: /app/start-migrate.sh
 
     # ==========================================
     # APP SERVICES (App Server ONLY - no migrations)
@@ -408,6 +409,7 @@ services:
             APP_PORT: 8000
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}}
             ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-localhost,127.0.0.1,auth-service}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${AUTH_DB_NAME:-auth_db}
@@ -428,6 +430,7 @@ services:
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             KAFKA_CONSUMER_GROUP_ID: ${KAFKA_CONSUMER_GROUP_ID:-audit-log-aggregator}
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
             KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
             SERVICE_CONTROL_REDIS_URL: ${AUTH_SERVICE_CONTROL_REDIS_URL:-redis://auth-redis:6379/0}
@@ -437,6 +440,7 @@ services:
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
             OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
             OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
+        command: /app/start.sh
         volumes:
             - ./services/auth-service:/app
             - /dev/null:/app/.env:ro
@@ -599,7 +603,6 @@ services:
             DB_PASSWORD: ${CAMPAIGN_DB_PASSWORD:?Set CAMPAIGN_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: campaign-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             CAMPAIGN_MINIO_ACCESS_KEY: ${CAMPAIGN_MINIO_ACCESS_KEY:?Set CAMPAIGN_MINIO_ACCESS_KEY in local shell or env file before running compose}
@@ -611,6 +614,7 @@ services:
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: campaign-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -784,14 +788,16 @@ services:
             APP_PORT: 8003
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:-${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}}
             ALLOWED_HOSTS: ${FEEDBACK_ALLOWED_HOSTS:-localhost,127.0.0.1,feedback-service}
+            CORS_ALLOWED_ORIGINS: ${FEEDBACK_CORS_ALLOWED_ORIGINS:-http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173}
+            CSRF_TRUSTED_ORIGINS: ${FEEDBACK_CSRF_TRUSTED_ORIGINS:-http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173}
             DB_ENGINE: django.db.backends.postgresql
             DB_NAME: ${FEEDBACK_DB_NAME:-feedback_db}
             DB_USER: ${FEEDBACK_DB_USER:-feedback_user}
             DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?Set FEEDBACK_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: feedback-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             FEEDBACK_MINIO_ACCESS_KEY: ${FEEDBACK_MINIO_ACCESS_KEY:?Set FEEDBACK_MINIO_ACCESS_KEY in local shell or env file before running compose}
@@ -803,6 +809,7 @@ services:
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: feedback-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -841,7 +848,6 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             MINIO_ENDPOINT_INTERNAL: ${MINIO_ENDPOINT_INTERNAL:-http://minio:9000}
             MINIO_ENDPOINT_EXTERNAL: ${MINIO_ENDPOINT_EXTERNAL:-http://localhost:9000}
             AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in local shell or env file before running compose}
@@ -856,6 +862,7 @@ services:
             WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: weather-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -892,7 +899,6 @@ services:
             DB_PASSWORD: ${WEATHER_DB_PASSWORD:?Set WEATHER_DB_PASSWORD in local shell or env file before running compose}
             DB_HOST: weather-db
             DB_PORT: 5432
-            JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in local shell or env file before running compose}
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
@@ -929,12 +935,13 @@ services:
             DEBUG: ${DEBUG:-True}
             SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
             ALLOWED_HOSTS: ${SOLUTIONS_ALLOWED_HOSTS:-localhost,127.0.0.1,solutions-service}
-            DB_ENGINE: django.db.backends.postgresql
-            DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
-            DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
-            DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
-            DB_HOST: solutions-db
-            DB_PORT: 5432
+            # Temporarily disabled: solutions-service currently runs without a database or migrations.
+            # DB_ENGINE: django.db.backends.postgresql
+            # DB_NAME: ${SOLUTIONS_DB_NAME:-solutions_db}
+            # DB_USER: ${SOLUTIONS_DB_USER:-solutions_user}
+            # DB_PASSWORD: ${SOLUTIONS_DB_PASSWORD:?Set SOLUTIONS_DB_PASSWORD in local shell or env file before running compose}
+            # DB_HOST: solutions-db
+            # DB_PORT: 5432
             SPECTACULAR_SERVER_URL: ${SOLUTIONS_SPECTACULAR_SERVER_URL:-http://localhost}
             FORECAST_SERVICE_BASE_URL: ${SOLUTIONS_FORECAST_SERVICE_BASE_URL:-http://forecast-service:8002}
             SOLUTIONS_GENERATION_TIMEOUT_SECONDS: ${SOLUTIONS_GENERATION_TIMEOUT_SECONDS:-20}
@@ -944,6 +951,7 @@ services:
             KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
+            MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
             OTEL_SERVICE_NAME: solutions-service
             OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
             OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
@@ -954,10 +962,11 @@ services:
             - /dev/null:/app/.env:ro
             - ./shared:/app/shared
         depends_on:
-            solutions-db:
-                condition: service_healthy
-            solutions-migrate:
-                condition: service_completed_successfully
+            # Temporarily disabled: solutions-service currently runs without a database or migrations.
+            # solutions-db:
+            #     condition: service_healthy
+            # solutions-migrate:
+            #     condition: service_completed_successfully
             kafka:
                 condition: service_healthy
         networks:
@@ -1169,7 +1178,8 @@ volumes:
     forecast_redis_data:
     feedback_db_data:
     weather_db_data:
-    solutions_db_data:
+    # Temporarily disabled with solutions-db.
+    # solutions_db_data:
     kafka_data:
 
     minio_data:

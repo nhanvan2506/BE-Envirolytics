@@ -43,14 +43,19 @@ class AgencyCreateSerializer(serializers.ModelSerializer):
         if isinstance(normalized_data.get("email"), str):
             normalized_data["email"] = normalized_data["email"].lower()
         if isinstance(normalized_data.get("domain"), str):
-            normalized_data["domain"] = normalized_data["domain"].lower()
+            normalized_domain = normalized_data["domain"].lower()
+            normalized_data["domain"] = normalized_domain or None
 
         return super().to_internal_value(normalized_data)
 
     def validate_name(self, value):
         if not value:
             raise serializers.ValidationError("Agency name is required.")
-        if Agency.objects.filter(name__iexact=value).exists():
+
+        queryset = Agency.objects.filter(name__iexact=value)
+        if self.instance is not None:
+            queryset = queryset.exclude(pk=self.instance.pk)
+        if queryset.exists():
             raise serializers.ValidationError("Agency with this name already exists.")
         return value
 
@@ -65,6 +70,10 @@ class AgencyCreateSerializer(serializers.ModelSerializer):
             "contact_information",
             allowed_keys=AGENCY_CONTACT_ALLOWED_KEYS,
         )
+
+
+class AgencyUpdateSerializer(AgencyCreateSerializer):
+    """Serializer for updating agency contact directory entries."""
 
 
 class AgencyReadSerializer(serializers.ModelSerializer):
@@ -90,9 +99,14 @@ class AgencyReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_logo_url(self, obj):
-        if obj.logo_key:
-            return f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{obj.logo_key}"
-        return None
+        if not obj.logo_key:
+            return None
+
+        request = self.context.get("request")
+        logo_path = f"/api/auth/agencies/{obj.id}/logo/"
+        if request is not None:
+            return request.build_absolute_uri(logo_path)
+        return logo_path
 
 
 class AgencyUpdateLogoSerializer(serializers.ModelSerializer):

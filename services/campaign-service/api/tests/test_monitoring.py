@@ -12,7 +12,8 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.response import Response
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
+from rest_framework_simplejwt.tokens import AccessToken
 
 from api.models import Activity, Attachment, AuditLog, Campaign, Participant
 from api.monitoring import MONITORING_SUMMARY_CACHE_KEY, MonitoringSummaryView
@@ -44,6 +45,40 @@ class MonitoringSummaryViewTests(TestCase):
         self.assertIsInstance(response, Response)
         response.render()
         return response.status_code, cast(dict[str, Any], response.data)
+
+    @override_settings(MONITORING_SERVICE_TOKEN="service-token")
+    def test_monitoring_summary_accepts_service_token(self):
+        client = APIClient()
+
+        response = cast(
+            Response,
+            client.get(
+                self.url,
+                HTTP_AUTHORIZATION="Bearer service-token",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        response_data = cast(dict[str, Any], response.data)
+        self.assertEqual(response_data["service_name"], "campaign-service")
+
+    def test_monitoring_summary_accepts_admin_jwt(self):
+        token = AccessToken()
+        token["user_id"] = str(uuid4())
+        token["role"] = "Admin"
+        client = APIClient()
+
+        response = cast(
+            Response,
+            client.get(
+                self.url,
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            ),
+        )
+
+        response_data = cast(dict[str, Any], response.data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response_data["service_name"], "campaign-service")
 
     def test_monitoring_summary_uses_throttle_scope_and_cache(self):
         self.assertEqual(MonitoringSummaryView.throttle_scope, "campaign_monitoring")

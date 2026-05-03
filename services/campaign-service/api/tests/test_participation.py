@@ -40,19 +40,19 @@ class MyParticipationSummaryViewTests(TestCase):
         create_participant(
             activity=first_activity,
             user_id=self.user.id,
-            status=Participant.Status.APPROVED,
+            status="approved",
             description="Approved participation one",
         )
         create_participant(
             activity=second_activity,
             user_id=self.user.id,
-            status=Participant.Status.APPROVED,
+            status="approved",
             description="Approved participation two",
         )
         create_participant(
             activity=second_activity,
             user_id=uuid4(),
-            status=Participant.Status.APPROVED,
+            status="approved",
             description="Another user's participation",
         )
 
@@ -74,7 +74,7 @@ class MyParticipationSummaryViewTests(TestCase):
         create_participant(
             activity=pending_activity,
             user_id=self.user.id,
-            status=Participant.Status.PENDING,
+            status="pending",
             description="Pending participation",
         )
 
@@ -108,8 +108,8 @@ class ActivityParticipantCancelTests(TestCase):
         )
 
     def test_check_joined_returns_participant_status_and_cancel_eligibility(self):
-        activity = self._create_activity(Activity.Status.OPEN)
-        participant = create_participant(activity=activity, user_id=self.user.id, status=Participant.Status.PENDING)
+        activity = self._create_activity("open")
+        participant = create_participant(activity=activity, user_id=self.user.id, status="pending")
         response = cast(
             Response,
             authenticated_response(
@@ -128,8 +128,8 @@ class ActivityParticipantCancelTests(TestCase):
         self.assertTrue(response.data["can_cancel"])
 
     def test_self_cancel_sets_cancelled_and_left_at_before_start(self):
-        activity = self._create_activity(Activity.Status.OPEN)
-        participant = create_participant(activity=activity, user_id=self.user.id, status=Participant.Status.PENDING)
+        activity = self._create_activity("open")
+        participant = create_participant(activity=activity, user_id=self.user.id, status="pending")
         response = cast(
             Response,
             authenticated_response(
@@ -144,12 +144,12 @@ class ActivityParticipantCancelTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         participant.refresh_from_db()
-        self.assertEqual(participant.status, Participant.Status.CANCELLED)
+        self.assertEqual(participant.status, "cancelled")
         self.assertIsNotNone(participant.left_at)
 
     def test_self_cancel_in_progress_is_blocked_with_contact_message(self):
-        activity = self._create_activity(Activity.Status.IN_PROGRESS, start_delta_days=-1)
-        create_participant(activity=activity, user_id=self.user.id, status=Participant.Status.APPROVED)
+        activity = self._create_activity("in_progress", start_delta_days=-1)
+        create_participant(activity=activity, user_id=self.user.id, status="approved")
         response = cast(
             Response,
             authenticated_response(

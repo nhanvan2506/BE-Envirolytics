@@ -12,7 +12,8 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
+from rest_framework_simplejwt.tokens import AccessToken
 
 from api import ingestion_service
 from api.management.commands.consume_weather_ingestion import (
@@ -716,6 +717,40 @@ class MonitoringSummaryViewTests(TestCase):
     def _set_ingested_at(self, instance, value):
         instance.__class__.objects.filter(pk=instance.pk).update(ingested_at=value)
         instance.refresh_from_db()
+
+    @override_settings(MONITORING_SERVICE_TOKEN="service-token")
+    def test_monitoring_summary_accepts_service_token(self):
+        client = APIClient()
+
+        response = cast(
+            Response,
+            client.get(
+                self.url,
+                HTTP_AUTHORIZATION="Bearer service-token",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        response_data = cast(dict[str, Any], response.data)
+        self.assertEqual(response_data["service_name"], "weather-service")
+
+    def test_monitoring_summary_accepts_admin_jwt(self):
+        token = AccessToken()
+        token["user_id"] = str(uuid4())
+        token["role"] = "Admin"
+        client = APIClient()
+
+        response = cast(
+            Response,
+            client.get(
+                self.url,
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            ),
+        )
+
+        response_data = cast(dict[str, Any], response.data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response_data["service_name"], "weather-service")
 
     def test_monitoring_summary_returns_wave_one_weather_contract(self):
         now = timezone.now()

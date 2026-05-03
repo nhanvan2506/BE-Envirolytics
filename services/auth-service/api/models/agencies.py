@@ -16,6 +16,8 @@ class Agency(models.Model):
     domain = models.CharField(
         max_length=255,
         unique=True,
+        blank=True,
+        null=True,
         validators=[
             RegexValidator(
                 r"^(?!-)(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$",

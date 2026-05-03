@@ -11,11 +11,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .capacity import COUNTED_PARTICIPANT_STATUSES, counted_participants_filter
-from .categories import count_category_codes
 from .models import Activity, Attachment, AuditLog, Campaign, Participant
 from .monitoring_helpers import age_seconds as _age_seconds
 from .monitoring_helpers import format_timestamp as _format_timestamp
 from .monitoring_helpers import normalize_timestamp as _normalize_timestamp
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .permissions import IsAdmin
 
 SERVICE_NAME = "campaign-service"
@@ -32,8 +32,8 @@ PIPELINE_ACTIVITY_WINDOW = timedelta(hours=24)
 DATA_FRESHNESS_STALE_THRESHOLD_SECONDS = int(
     PIPELINE_ACTIVITY_WINDOW.total_seconds()
 )
-ACTIVE_CAMPAIGN_STATUSES = [Campaign.Status.PUBLISHED, Campaign.Status.IN_PROGRESS]
-ACTIVE_ACTIVITY_STATUSES = [Activity.Status.OPEN, Activity.Status.IN_PROGRESS]
+ACTIVE_CAMPAIGN_STATUSES = ["published", "in_progress"]
+ACTIVE_ACTIVITY_STATUSES = ["open", "in_progress"]
 MONITORING_SUMMARY_CACHE_KEY = "campaign-service:monitoring-summary"
 MONITORING_SUMMARY_CACHE_TTL_SECONDS = 15
 
@@ -146,7 +146,7 @@ def _build_usage_counters():
         "active_campaigns": Campaign.objects.filter(
             status__in=ACTIVE_CAMPAIGN_STATUSES
         ).count(),
-        "open_activities": Activity.objects.filter(status=Activity.Status.OPEN).count(),
+        "open_activities": Activity.objects.filter(status="open").count(),
         "approved_participants": Participant.objects.filter(status__in=COUNTED_PARTICIPANT_STATUSES).count(),
         "soft_deleted_attachments": Attachment.objects.filter(is_deleted=True).count(),
     }
@@ -158,9 +158,7 @@ def _build_domain_counts():
 
     return {
         "campaigns_by_status": _count_by_field(Campaign, "status"),
-        "campaigns_by_category": count_category_codes(
-            Campaign.objects.values_list("categories", flat=True)
-        ),
+        "campaigns_by_category": _count_by_field(Campaign, "categories"),
         "activities_by_status": _count_by_field(Activity, "status"),
         "participants_by_status": _count_by_field(Participant, "status"),
         "campaign_schedule_state": {
@@ -210,7 +208,7 @@ def _build_pipeline_visibility():
         recent_audit_logs
     )
 
-    pending_participant_approvals = Participant.objects.filter(status=Participant.Status.PENDING).count()
+    pending_participant_approvals = Participant.objects.filter(status="pending").count()
     active_campaign_total = Campaign.objects.filter(
         status__in=ACTIVE_CAMPAIGN_STATUSES
     ).count()
@@ -571,6 +569,7 @@ def _build_monitoring_sections():
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
     throttle_scope = "campaign_monitoring"
 

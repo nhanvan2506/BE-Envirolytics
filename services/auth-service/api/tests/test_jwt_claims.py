@@ -57,5 +57,6 @@ class JwtClaimReductionTests(TestCase):
         self.assertEqual(payload["email"], self.user.email)
         self.assertEqual(payload["first_name"], self.user.first_name)
         self.assertEqual(payload["last_name"], self.user.last_name)
+        self.assertEqual(payload["role"], self.user.role)
         self.assertIn("avatar_url", payload)
 

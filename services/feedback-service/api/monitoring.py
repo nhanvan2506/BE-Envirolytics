@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import MicroserviceJWTAuthentication, MonitoringServiceTokenAuthentication
 from .models import AuditLog, Attachment, Feedback, FeedbackComment, FeedbackLike
 from .permissions import IsAdmin
 
@@ -675,6 +676,7 @@ def _build_monitoring_sections(generated_at):
 
 
 class MonitoringSummaryView(APIView):
+    authentication_classes = [MonitoringServiceTokenAuthentication, MicroserviceJWTAuthentication]
     permission_classes = [IsAdmin]
 
     def get(self, request):

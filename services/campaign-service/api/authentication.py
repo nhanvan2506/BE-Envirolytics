@@ -2,7 +2,10 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
-from rest_framework.exceptions import AuthenticationFailed
+from django.conf import settings
+from django.utils.crypto import constant_time_compare
+from rest_framework.authentication import BaseAuthentication, get_authorization_header
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
@@ -34,6 +37,32 @@ class JwtUser:
     @property
     def is_anonymous(self):
         return False
+
+
+class MonitoringServiceTokenAuthentication(BaseAuthentication):
+    """Authenticate trusted service-to-service monitoring requests."""
+
+    def authenticate(self, request):
+        expected_token = str(getattr(settings, "MONITORING_SERVICE_TOKEN", "")).strip()
+        if not expected_token:
+            return None
+
+        header = get_authorization_header(request).decode("utf-8")
+        scheme, _, token = header.partition(" ")
+        if scheme.casefold() != "bearer" or not token:
+            return None
+
+        if not constant_time_compare(token.strip(), expected_token):
+            return None
+
+        return (
+            JwtUser(
+                id="monitoring-service",
+                username="monitoring-service",
+                role="admin",
+            ),
+            {"token_type": "monitoring_service"},
+        )
 
 
 class MicroserviceJWTAuthentication(JWTAuthentication):
@@ -79,9 +108,9 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
 
             return (user, validated_token)
 
-        except AuthenticationFailed:
-            logger.warning("JWT authentication failed")
-            raise AuthenticationFailed("Invalid authentication credentials.")
+        except (AuthenticationFailed, PermissionDenied):
+            # Preserve expected authentication and CSRF/permission failures so DRF returns the correct status code.
+            raise
         except Exception as exc:
             logger.warning("JWT authentication failed: %s", exc.__class__.__name__)
             raise AuthenticationFailed("Invalid authentication credentials.")

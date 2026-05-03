@@ -124,9 +124,8 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": env("JWT_ALGORITHM", default="RS256"),
-    "SIGNING_KEY": "",
-    "VERIFYING_KEY": env("JWT_PUBLIC_KEY"),
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": SECRET_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -175,6 +174,7 @@ SOLUTIONS_LLM_PROVIDER = env("SOLUTIONS_LLM_PROVIDER", default="groq")
 GROQ_API_KEY = env("GROQ_API_KEY", default="")
 GROQ_JUDGE_MODEL = env("GROQ_JUDGE_MODEL", default="llama-3.1-8b-instant")
 PROMETHEUS_URL = env("PROMETHEUS_URL", default="http://prometheus:9090")
+MONITORING_SERVICE_TOKEN = env("MONITORING_SERVICE_TOKEN", default="")
 KAFKA_ENABLED = env.bool("KAFKA_ENABLED", default=False)
 KAFKA_BOOTSTRAP_SERVERS = env("KAFKA_BOOTSTRAP_SERVERS", default="kafka:9092")
 KAFKA_AUDIT_TOPIC = env("KAFKA_AUDIT_TOPIC", default="audit-logs")

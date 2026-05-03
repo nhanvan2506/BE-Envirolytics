@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from ..audit import build_changes, build_instance_snapshot, log_audit_event
 from ..access import is_campaign_manager, visible_campaigns_for_user
-from ..filter_validation import get_date_filter, get_choice_filter, get_master_data_code_list
+from ..filter_validation import get_date_filter, get_choice_filter
 from ..models import Activity, Campaign
 from ..permissions import IsCampaignManagerOrAdmin, IsLocalGovernment
 from ..serializers import ActivityListSerializer, ActivitySerializer
@@ -87,7 +87,7 @@ class CampaignActivityListView(generics.ListAPIView):
         query_status = get_choice_filter(
             self.request.query_params,
             "status",
-            set(Activity.Status.values),
+            {"planned", "open", "in_progress", "completed", "cancelled"},
             allow_all=True,
         )
         if query_status:
@@ -95,13 +95,13 @@ class CampaignActivityListView(generics.ListAPIView):
 
         # 3) categories (accept both keys)
         category_param = "categories" if "categories" in self.request.query_params else "category"
-        category_list = get_master_data_code_list(
-            self.request.query_params,
-            category_param,
-            "activity_category",
-        )
-        if category_list:
-            queryset = queryset.filter(category__in=category_list)
+        category_value = self.request.query_params.get(category_param)
+        if category_value:
+            category_list = [
+                category.strip() for category in category_value.split(",") if category.strip()
+            ]
+            if category_list:
+                queryset = queryset.filter(category__in=category_list)
 
         # 4) date range
         min_start_date = get_date_filter(self.request.query_params, "min_start_date")
@@ -214,8 +214,8 @@ class ActivityStatusTransitionView(APIView):
     throttle_scope = "campaign_write"
 
     ALLOWED_TRANSITIONS = {
-        Activity.Status.PLANNED: {Activity.Status.OPEN, Activity.Status.CANCELLED, Activity.Status.COMPLETED},
-        Activity.Status.OPEN: {Activity.Status.CANCELLED, Activity.Status.COMPLETED},
+        "planned": {"open", "cancelled", "completed"},
+        "open": {"cancelled", "completed"},
     }
 
     def post(self, request, pk, activity_pk, target_status):

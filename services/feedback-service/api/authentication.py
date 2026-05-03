@@ -2,7 +2,9 @@ import logging
 from dataclasses import dataclass
 
 from django.conf import settings
-from rest_framework.exceptions import AuthenticationFailed
+from django.utils.crypto import constant_time_compare
+from rest_framework.authentication import BaseAuthentication, get_authorization_header
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .security import enforce_csrf
@@ -35,11 +37,37 @@ class JwtUser:
         return False
 
 
+class MonitoringServiceTokenAuthentication(BaseAuthentication):
+    """Authenticate trusted service-to-service monitoring requests."""
+
+    def authenticate(self, request):
+        expected_token = str(getattr(settings, "MONITORING_SERVICE_TOKEN", "")).strip()
+        if not expected_token:
+            return None
+
+        header = get_authorization_header(request).decode("utf-8")
+        scheme, _, token = header.partition(" ")
+        if scheme.casefold() != "bearer" or not token:
+            return None
+
+        if not constant_time_compare(token.strip(), expected_token):
+            return None
+
+        return (
+            JwtUser(
+                id="monitoring-service",
+                username="monitoring-service",
+                role="admin",
+            ),
+            {"token_type": "monitoring_service"},
+        )
+
+
 class MicroserviceJWTAuthentication(JWTAuthentication):
     """
     JWT authentication for microservices.
-    Authorization headers are preferred. Cookie fallback is disabled by default,
-    and unsafe cookie-authenticated requests must pass CSRF validation when enabled.
+    Supports both Authorization header and HttpOnly cookie fallback.
+    Unsafe cookie-authenticated requests must pass CSRF validation.
     """
 
     def authenticate(self, request):
@@ -49,11 +77,9 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
             token_from_cookie = False
             if header is not None:
                 raw_token = self.get_raw_token(header)
-            elif getattr(settings, "FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED", False):
+            else:
                 raw_token = request.COOKIES.get("access_token")
                 token_from_cookie = raw_token is not None
-            else:
-                raw_token = None
 
             if raw_token is None:
                 return None
@@ -74,8 +100,8 @@ class MicroserviceJWTAuthentication(JWTAuthentication):
 
             return (user, validated_token)
 
-        except AuthenticationFailed:
-            # Re-raise authentication errors as-is so DRF returns proper 401 responses.
+        except (AuthenticationFailed, PermissionDenied):
+            # Re-raise expected auth and CSRF errors so DRF preserves the correct status code.
             raise
         except Exception:
             logger.exception("Unexpected feedback-service JWT validation failure.")

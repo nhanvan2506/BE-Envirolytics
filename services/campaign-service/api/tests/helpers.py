@@ -28,7 +28,7 @@ def build_user(*, user_id=None, role="Civilian", **attrs):
     return SimpleNamespace(**defaults)
 
 
-def create_campaign(*, creator_gov_id=None, title="Campaign", status=Campaign.Status.PUBLISHED, start_delta_days=1, end_delta_days=10, **attrs):
+def create_campaign(*, creator_gov_id=None, title="Campaign", status="published", start_delta_days=1, end_delta_days=10, **attrs):
     today = timezone.localdate()
     defaults = {
         "creator_gov_id": creator_gov_id or uuid4(),
@@ -45,7 +45,7 @@ def create_campaign(*, creator_gov_id=None, title="Campaign", status=Campaign.St
     return Campaign.objects.create(**defaults)
 
 
-def create_activity(*, campaign, title="Activity", status=Activity.Status.OPEN, start_delta_days=2, end_delta_days=3, **attrs):
+def create_activity(*, campaign, title="Activity", status="open", start_delta_days=2, end_delta_days=3, **attrs):
     today = timezone.localdate()
     defaults = {
         "campaign": campaign,
@@ -61,7 +61,7 @@ def create_activity(*, campaign, title="Activity", status=Activity.Status.OPEN, 
     return Activity.objects.create(**defaults)
 
 
-def create_participant(*, activity, user_id=None, status=Participant.Status.PENDING, **attrs):
+def create_participant(*, activity, user_id=None, status="pending", **attrs):
     defaults = {
         "activity": activity,
         "user_id": user_id or uuid4(),

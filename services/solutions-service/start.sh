@@ -1,7 +1,7 @@
 #!/bin/sh
 # start.sh - App Server Only
-# NOTE: Database migrations are handled by the separate solutions-migrate service
-# This script only runs the application server (Django or Gunicorn)
+# NOTE: solutions-service currently runs without a database or migrations.
+# This script only runs the application server (Django or Gunicorn).
 
 echo "Starting solutions-service application server..."
 

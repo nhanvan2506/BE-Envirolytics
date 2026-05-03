@@ -25,11 +25,11 @@ class JoinEligibility:
 
 def get_join_eligibility(activity: Activity) -> JoinEligibility:
     if activity.campaign.status not in (
-        Campaign.Status.PUBLISHED,
-        Campaign.Status.IN_PROGRESS,
+        "published",
+        "in_progress",
     ):
         return JoinEligibility(False, "Campaign is not open for participation.")
-    if activity.status != Activity.Status.OPEN:
+    if activity.status != "open":
         return JoinEligibility(False, "Activity is not open for participation.")
     if activity.end_at < timezone.localdate():
         return JoinEligibility(False, "Activity has already ended.")
@@ -37,11 +37,11 @@ def get_join_eligibility(activity: Activity) -> JoinEligibility:
 
 
 def get_cancel_eligibility(activity: Activity, participant: Participant) -> CancelEligibility:
-    if participant.status == Participant.Status.CANCELLED:
+    if participant.status == "cancelled":
         return CancelEligibility(False, "Participation is already cancelled.")
-    if activity.status == Activity.Status.IN_PROGRESS:
+    if activity.status == "in_progress":
         return CancelEligibility(False, "Activity is in progress. Please contact person in charge to leave.")
-    if activity.status not in (Activity.Status.PLANNED, Activity.Status.OPEN):
+    if activity.status not in ("planned", "open"):
         return CancelEligibility(False, "Activity cannot be cancelled in its current status.")
     if activity.start_at <= timezone.localdate():
         return CancelEligibility(False, "Activity has already started. Please contact person in charge to leave.")
@@ -63,7 +63,7 @@ def cancel_participant(*, participant: Participant, request, allow_override: boo
             raise ValidationError({"detail": eligibility.reason})
 
         before_snapshot = build_instance_snapshot(locked_participant)
-        locked_participant.status = Participant.Status.CANCELLED
+        locked_participant.status = "cancelled"
         locked_participant.left_at = timezone.now()
         locked_participant.save(update_fields=["status", "left_at"])
         after_snapshot = build_instance_snapshot(locked_participant)

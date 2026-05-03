@@ -10,47 +10,9 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
 
-class MasterDataItem(models.Model):
-    TYPE_CHOICES = [
-        ("region", "Administrative Region"),
-        ("campaign_category", "Campaign Category"),
-        ("activity_category", "Activity Category"),
-        ("severity_level", "Severity Level"),
-    ]
-
-    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    type = models.CharField(max_length=50, choices=TYPE_CHOICES, db_index=True)
-    code = models.CharField(max_length=100)
-    name = models.CharField(max_length=255)
-    is_active = models.BooleanField(default=True, db_index=True)
-    sort_order = models.PositiveIntegerField(default=0)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["type", "sort_order", "name"]
-        constraints = [
-            models.UniqueConstraint(fields=["type", "code"], name="unique_master_data_type_code"),
-        ]
-        indexes = [
-            models.Index(fields=["type", "is_active", "sort_order"], name="api_masterd_type_2b4fa0_idx"),
-        ]
-
-    def __str__(self):
-        return f"{self.type}:{self.code}"
-
-
 class Campaign(models.Model):
-    class Status(models.TextChoices):
-        DRAFT = "draft", "Draft"
-        PUBLISHED = "published", "Published"
-        IN_PROGRESS = "in_progress", "In Progress"
-        COMPLETED = "completed", "Completed"
-        CANCELLED = "cancelled", "Cancelled"
-        ARCHIVED = "archived", "Archived"
-
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    creator_gov_id = models.UUIDField(editable=False)
+    creator_gov_id = models.UUIDField(default=uuid7, editable=False)
     creator_name = models.CharField(max_length=255, default="Unknown User")
     title = models.CharField(max_length=100)
     description = models.TextField()
@@ -59,20 +21,28 @@ class Campaign(models.Model):
     region_id = models.IntegerField()
     status = models.CharField(
         max_length=20,
-        choices=Status.choices,
+        choices=[
+            ("draft", "Draft"),
+            ("published", "Published"),
+            ("in_progress", "In Progress"),
+            ("completed", "Completed"),
+            ("cancelled", "Cancelled"),
+            ("archived", "Archived"),
+        ],
     )
-    categories = models.CharField(max_length=255)
+    categories = models.CharField(
+        max_length=20,
+        choices=[
+            ("community", "Community"),
+            ("charity", "Charity"),
+            ("environment", "Environment"),
+        ],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
-        constraints = [
-            models.CheckConstraint(
-                check=models.Q(end_at__gt=models.F("start_at")),
-                name="campaign_end_after_start",
-            ),
-        ]
         indexes = [
             # Single column indexes for individual filters
             models.Index(fields=["creator_gov_id"]),
@@ -104,24 +74,32 @@ class Campaign(models.Model):
 
 
 class Activity(models.Model):
-    class Status(models.TextChoices):
-        PLANNED = "planned", "Planned"
-        OPEN = "open", "Open"
-        IN_PROGRESS = "in_progress", "In Progress"
-        COMPLETED = "completed", "Completed"
-        CANCELLED = "cancelled", "Cancelled"
-
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     campaign = models.ForeignKey(
         Campaign, on_delete=models.CASCADE, related_name="activities"
     )
     title = models.CharField(max_length=100)
     description = models.TextField()
-    max_participants = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-    category = models.CharField(max_length=50)
+    max_participants = models.PositiveIntegerField()
+    category = models.CharField(
+        max_length=50,
+        choices=[
+            ("community_support", "Community Support"),
+            ("charity", "Charity"),
+            ("environment", "Environment"),
+            ("education", "Education"),
+            ("healthcare", "Healthcare"),
+        ],
+    )
     status = models.CharField(
         max_length=20,
-        choices=Status.choices,
+        choices=[
+            ("planned", "Planned"),
+            ("open", "Open"),
+            ("in_progress", "In Progress"),
+            ("completed", "Completed"),
+            ("cancelled", "Cancelled"),
+        ],
     )
     start_at = models.DateField()
     end_at = models.DateField()
@@ -130,16 +108,6 @@ class Activity(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
-        constraints = [
-            models.CheckConstraint(
-                check=models.Q(end_at__gt=models.F("start_at")),
-                name="activity_end_after_start",
-            ),
-            models.CheckConstraint(
-                check=models.Q(max_participants__gte=1),
-                name="activity_max_participants_gte_1",
-            ),
-        ]
         indexes = [
             models.Index(fields=["campaign", "-created_at"]),
         ]
@@ -149,12 +117,6 @@ class Activity(models.Model):
 
 
 class Participant(models.Model):
-    class Status(models.TextChoices):
-        PENDING = "pending", "Pending"
-        APPROVED = "approved", "Approved"
-        REJECTED = "rejected", "Rejected"
-        CANCELLED = "cancelled", "Cancelled"
-
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     activity = models.ForeignKey(
         Activity, on_delete=models.CASCADE, related_name="participants"
@@ -164,7 +126,12 @@ class Participant(models.Model):
     user_email = models.EmailField(max_length=255, null=True, blank=True)
     status = models.CharField(
         max_length=20,
-        choices=Status.choices,
+        choices=[
+            ("pending", "Pending"),
+            ("approved", "Approved"),
+            ("rejected", "Rejected"),
+            ("cancelled", "Cancelled"),
+        ],
     )
     description = models.TextField()
     joined_at = models.DateTimeField(auto_now_add=True)
@@ -224,43 +191,6 @@ class Attachment(models.Model):
         self.save()
 
 
-class AuditOutbox(models.Model):
-    """Pending central-audit publish intent for reliable Kafka retry."""
-
-    STATUS_PENDING = "pending"
-    STATUS_SENT = "sent"
-    STATUS_FAILED = "failed"
-    STATUS_CHOICES = [
-        (STATUS_PENDING, "Pending"),
-        (STATUS_SENT, "Sent"),
-        (STATUS_FAILED, "Failed"),
-    ]
-
-    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    event_id = models.UUIDField(default=uuid7, unique=True, editable=False)
-    audit_log = models.ForeignKey("AuditLog", on_delete=models.CASCADE, related_name="outbox_entries")
-    service_name = models.CharField(max_length=100, default="campaign-service")
-    payload = models.JSONField(default=dict)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
-    attempts = models.PositiveIntegerField(default=0)
-    last_error = models.TextField(blank=True, default="")
-    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
-    updated_at = models.DateTimeField(auto_now=True)
-    last_attempt_at = models.DateTimeField(null=True, blank=True)
-    sent_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ["created_at"]
-        indexes = [
-            models.Index(fields=["status", "created_at"], name="api_auditou_status_9e1a0e_idx"),
-            models.Index(fields=["audit_log"], name="api_auditou_audit_l_74f61d_idx"),
-            models.Index(fields=["event_id"], name="api_auditou_event_i_3d943c_idx"),
-        ]
-
-    def __str__(self):
-        return f"{self.service_name}:{self.status}:{self.audit_log_id}"
-
-
 class AuditLog(models.Model):
     """Immutable audit log entry for sensitive campaign service events."""
 
@@ -281,10 +211,10 @@ class AuditLog(models.Model):
     class Meta:
         ordering = ["-created_at"]
         indexes = [
-            models.Index(fields=["service_name", "-created_at"], name="api_audit_srv_ct_idx"),
-            models.Index(fields=["actor_id", "-created_at"], name="api_audit_actor_ct_idx"),
-            models.Index(fields=["action_code", "-created_at"], name="api_audit_action_ct_idx"),
-            models.Index(fields=["target_entity", "target_id"], name="api_audit_target_idx"),
+            models.Index(fields=["service_name", "-created_at"]),
+            models.Index(fields=["actor_id", "-created_at"]),
+            models.Index(fields=["action_code", "-created_at"]),
+            models.Index(fields=["target_entity", "target_id"]),
         ]
 
     def __str__(self):

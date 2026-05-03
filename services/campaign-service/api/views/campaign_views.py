@@ -9,8 +9,7 @@ from rest_framework.views import APIView
 
 from ..access import visible_campaigns_for_user
 from ..audit import build_changes, build_instance_snapshot, log_audit_event
-from ..categories import build_categories_filter
-from ..filter_validation import get_date_filter, get_datetime_filter, get_int_filter, get_master_data_code_list
+from ..filter_validation import get_date_filter, get_datetime_filter, get_int_filter
 from ..models import AuditLog, Campaign
 from ..permissions import IsAdmin, IsAuthenticated, IsCampaignManagerOrAdmin, IsLocalGovernment, is_admin_user
 from ..serializers import AuditLogReadSerializer, CampaignListSerializer, CampaignSerializer
@@ -106,13 +105,16 @@ class CampaignListView(generics.ListAPIView):
 
         # 4. Filter by categories (comma-separated, any match)
         # Example: ?categories=community,charity
-        category_list = get_master_data_code_list(
-            self.request.query_params,
-            "categories",
-            "campaign_category",
-        )
-        if category_list:
-            queryset = queryset.filter(build_categories_filter("categories", category_list))
+        categories = self.request.query_params.get("categories", None)
+        if categories:
+            category_list = [
+                category.strip() for category in categories.split(",") if category.strip()
+            ]
+            if category_list:
+                category_query = Q()
+                for category in category_list:
+                    category_query |= Q(categories=category)
+                queryset = queryset.filter(category_query)
 
         # 5. Filter by date range
         # min_start_date: campaigns starting on or after this date
@@ -262,8 +264,8 @@ class CampaignStatusTransitionView(APIView):
     throttle_scope = "campaign_write"
 
     ALLOWED_TRANSITIONS = {
-        Campaign.Status.DRAFT: {Campaign.Status.PUBLISHED},
-        Campaign.Status.PUBLISHED: {Campaign.Status.CANCELLED, Campaign.Status.COMPLETED},
+        "draft": {"published"},
+        "published": {"cancelled", "completed"},
     }
 
     def post(self, request, pk, target_status):

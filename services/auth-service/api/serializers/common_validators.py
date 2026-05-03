@@ -41,7 +41,12 @@ AGENCY_CONTACT_JSON_MAX_BYTES = getattr(settings, "AGENCY_CONTACT_JSON_MAX_BYTES
 AGENCY_CONTACT_JSON_MAX_DEPTH = getattr(settings, "AGENCY_CONTACT_JSON_MAX_DEPTH", 3)
 AGENCY_CONTACT_JSON_MAX_KEYS = getattr(settings, "AGENCY_CONTACT_JSON_MAX_KEYS", 20)
 AGENCY_CONTACT_JSON_MAX_ARRAY_LENGTH = getattr(settings, "AGENCY_CONTACT_JSON_MAX_ARRAY_LENGTH", 20)
-AGENCY_CONTACT_ALLOWED_KEYS = {"phone", "phoneNumber", "phone_number", "email", "address", "website", "contact_person"}
+AGENCY_CONTACT_ALLOWED_KEYS = {
+    "type",
+    "description",
+    "phone",
+    "email",
+}
 
 USERNAME_FORMAT_ERROR = (
     "Username must be 3-20 characters, use lowercase letters, digits, and "
@@ -55,7 +60,7 @@ PASSWORD_FORMAT_ERROR = (
 EMAIL_LOCAL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
 EMAIL_DOMAIN_LABEL_RE = re.compile(r"^[A-Za-z0-9-]+$")
 USERNAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,19}$")
-AGENCY_PHONE_KEYS = ("phone", "phoneNumber", "phone_number")
+AGENCY_PHONE_KEYS = ("phone",)
 
 VIETNAM_REGION_IDS = {
     1,

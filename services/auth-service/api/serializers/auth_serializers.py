@@ -11,6 +11,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
+from ..avatar_urls import build_user_avatar_url
 from ..models import Agency, AuditLog, User, VerifyToken
 from .common_validators import *
 
@@ -112,12 +113,10 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         data["last_name"] = user.last_name
         data["id"] = str(user.id)
         data["role"] = user.role
-        if user.avatar_key:
-            data["avatar_url"] = (
-                f"{MINIO_ENDPOINT_EXTERNAL}/{MINIO_BUCKET_IAM}/{user.avatar_key}"
-            )
-        else:
-            data["avatar_url"] = None
+        data["avatar_url"] = build_user_avatar_url(
+            user,
+            request=self.context.get("request"),
+        )
         data["full_name"] = f"{user.first_name} {user.last_name}"
         return data
 

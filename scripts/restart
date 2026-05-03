@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/restart [--build] [--migrate] [SERVICE...]
+
+Restart selected services, or all services when SERVICE is omitted, without
+running docker compose down.
+
+Options:
+  --build       Rebuild target service images and recreate containers.
+  --migrate     Run the matching Django migration service before restarting.
+  -h, --help    Show this help text.
+
+Examples:
+  ./scripts/restart auth-service
+  ./scripts/restart --migrate weather-service
+  ./scripts/restart --build campaign-service
+  ./scripts/restart --build --migrate weather-service
+  ./scripts/restart
+
+Notes:
+  - --migrate understands auth, campaign, forecast, feedback, and weather,
+    their main service names, and related worker/consumer service names.
+  - solutions-service migrations are temporarily disabled because it currently runs without a database.
+  - --build is useful after Dockerfile or requirements changes.
+EOF
+}
+
+build=false
+migrate=false
+services=()
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --build)
+            build=true
+            ;;
+        --migrate)
+            migrate=true
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                services+=("$(normalize_service "$1")")
+                shift
+            done
+            break
+            ;;
+        -*)
+            die "Unknown option: $1"
+            ;;
+        *)
+            services+=("$(normalize_service "$1")")
+            ;;
+    esac
+    shift
+done
+
+if [ "$migrate" = true ]; then
+    migrate_args=()
+    if [ "$build" = true ]; then
+        migrate_args+=(--build)
+    fi
+
+    if [ "${#services[@]}" -eq 0 ]; then
+        while IFS= read -r target; do
+            "$SCRIPT_DIR/migrate" "${migrate_args[@]}" "$target"
+        done < <(all_migration_targets)
+    else
+        for service in "${services[@]}"; do
+            if [ "$service" = "solutions-service" ]; then
+                echo "Skipping migrations for solutions-service: it currently runs without a database or migrations."
+            elif migration_service_for "$service" >/dev/null; then
+                "$SCRIPT_DIR/migrate" "${migrate_args[@]}" "$service"
+            else
+                echo "Skipping migrations for non-Django service: $service"
+            fi
+        done
+    fi
+fi
+
+if [ "${#services[@]}" -eq 0 ]; then
+    if [ "$build" = true ]; then
+        echo "Rebuilding and recreating all services without docker compose down..."
+        compose up -d --build --force-recreate
+    else
+        echo "Restarting all services without docker compose down..."
+        compose restart
+    fi
+    exit 0
+fi
+
+if [ "$build" = true ]; then
+    echo "Rebuilding target services: ${services[*]}"
+    compose build "${services[@]}"
+    echo "Recreating target services without dependencies: ${services[*]}"
+    compose up -d --no-deps --force-recreate "${services[@]}"
+else
+    echo "Restarting target services: ${services[*]}"
+    compose restart "${services[@]}"
+fi

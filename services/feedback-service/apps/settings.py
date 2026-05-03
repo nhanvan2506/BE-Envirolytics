@@ -87,10 +87,7 @@ REST_FRAMEWORK = {
 EXPOSE_API_SCHEMA = env.bool("EXPOSE_API_SCHEMA", default=False)
 EXPOSE_API_DOCS = env.bool("EXPOSE_API_DOCS", default=False)
 EXPOSE_PROMETHEUS_METRICS = env.bool("EXPOSE_PROMETHEUS_METRICS", default=DEBUG)
-FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED = env.bool(
-    "FEEDBACK_JWT_COOKIE_FALLBACK_ENABLED",
-    default=False,
-)
+MONITORING_SERVICE_TOKEN = env("MONITORING_SERVICE_TOKEN", default="")
 FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES = env.int(
     "FEEDBACK_ATTACHMENT_MAX_UPLOAD_SIZE_BYTES",
     default=5 * 1024 * 1024,
@@ -172,11 +169,6 @@ SPECTACULAR_SETTINGS = {
     "REMOVE_REGEX_PATTERN": r"^/api/(?:schema|redoc|swagger)",
 }
 
-ASYMMETRIC_JWT_ALGORITHMS = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
-JWT_ALGORITHM = env("JWT_ALGORITHM", default="RS256")
-JWT_PUBLIC_KEY = env("JWT_PUBLIC_KEY", default="")
-
-
 def require_non_empty_env(name):
     try:
         value = env(name)
@@ -191,18 +183,7 @@ def require_non_empty_env(name):
     return value
 
 
-def validate_jwt_configuration(algorithm, verifying_key):
-    if algorithm not in ASYMMETRIC_JWT_ALGORITHMS:
-        raise ImproperlyConfigured(
-            "feedback-service only accepts asymmetric JWT algorithms for local token verification."
-        )
-    if not verifying_key:
-        raise ImproperlyConfigured(
-            "JWT_PUBLIC_KEY is required for feedback-service JWT verification."
-        )
-
-
-validate_jwt_configuration(JWT_ALGORITHM, JWT_PUBLIC_KEY)
+JWT_SIGNING_KEY = env("JWT_SIGNING_KEY", default=SECRET_KEY)
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(
@@ -214,9 +195,8 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "ALGORITHM": JWT_ALGORITHM,
-    "SIGNING_KEY": "",
-    "VERIFYING_KEY": JWT_PUBLIC_KEY,
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
@@ -369,18 +349,40 @@ LOGGING = {
 # ============================================================================
 # CORS and CSRF Configuration
 # ============================================================================
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost",
-    "http://localhost:5173",
-    "https://envirolytics.app",
-    "https://www.envirolytics.app",
-]
+CORS_ALLOWED_ORIGINS = env.list(
+    "CORS_ALLOWED_ORIGINS",
+    default=(
+        [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+        ]
+        if DEBUG
+        else [
+            "https://envirolytics.app",
+            "https://www.envirolytics.app",
+        ]
+    ),
+)
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://envirolytics.app",
-    "https://www.envirolytics.app",
-    "https://api.envirolytics.app",
-]
+CSRF_TRUSTED_ORIGINS = env.list(
+    "CSRF_TRUSTED_ORIGINS",
+    default=(
+        [
+            "http://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://127.0.0.1:5173",
+        ]
+        if DEBUG
+        else [
+            "https://envirolytics.app",
+            "https://www.envirolytics.app",
+            "https://api.envirolytics.app",
+        ]
+    ),
+)
 
 CORS_ALLOW_CREDENTIALS = True
 

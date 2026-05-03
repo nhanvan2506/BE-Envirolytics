@@ -648,7 +648,11 @@ class AttachmentUploadView(generics.ListCreateAPIView):
         ).order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
-        feedback = self.get_feedback()
+        feedback_id = self.kwargs.get('feedback_id')
+        try:
+            feedback = Feedback.objects.get(id=feedback_id)
+        except Feedback.DoesNotExist:
+            raise NotFound({'detail': 'Feedback not found'})
 
         # 1. Verify permissions
         user = request.user
@@ -660,8 +664,8 @@ class AttachmentUploadView(generics.ListCreateAPIView):
         if str(feedback.author_id) != str(user_id) and not is_admin_user(user):
             raise PermissionDenied({'detail': 'You can only add attachments to your own feedback'})
 
-        if feedback.is_deleted or feedback.status != 'approved':
-            raise PermissionDenied({'detail': 'Attachments can only be uploaded to approved feedback'})
+        if feedback.is_deleted:
+            raise PermissionDenied({'detail': 'Attachments cannot be uploaded to deleted feedback'})
 
         # 2. Get file from request
         file_obj = request.FILES.get('file')

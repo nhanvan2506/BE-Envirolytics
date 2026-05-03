@@ -8,7 +8,6 @@ This package contains the Django tests for the campaign service. The suite is sp
 | --- | --- |
 | `helpers.py` | Shared deterministic factories for users, campaigns, activities, participants, and authenticated view responses. |
 | `test_campaigns.py` | Campaign update behavior and campaign-specific endpoint regression coverage. |
-| `test_master_data.py` | Master data list and admin create behavior. |
 | `test_monitoring.py` | Monitoring summary cache, dependency health, dashboard envelope, data quality, freshness, and ingestion contracts. |
 | `test_participation.py` | My participation summary, participant check-joined, self-cancel, and cancel eligibility behavior. |
 | `test_schema_docs.py` | Schema/docs route exposure defaults and admin-only permissions when enabled. |

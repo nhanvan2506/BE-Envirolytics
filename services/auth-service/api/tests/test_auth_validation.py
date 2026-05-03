@@ -38,11 +38,12 @@ from shared.kafka_config import (
 from api.views import (
     AgencyListCreateView,
     AgencyLogoUploadView,
-    AgencyRetrieveView,
+    AgencyRetrieveUpdateView,
     AgencyVerifyView,
     AuditLogListView,
     UserAvatarUploadView,
     UserListCreateView,
+    UserPasswordChangeView,
     UserProfileUpdateView,
     get_user_name,
     UserRetrieveUpdateDestroyView,
@@ -259,6 +260,25 @@ class AuthValidationViewTests(TestCase):
         self.assertEqual(failure_log.changes_json["submitted_identifier_hash"], expected_hash)
         self.assertNotIn(self.user.username, json.dumps(failure_log.changes_json))
 
+    @patch("api.views.auth_views.should_enforce_csrf", return_value=False)
+    @patch("api.views.auth_views.CustomTokenObtainPairSerializer.is_valid")
+    def test_login_internal_token_error_returns_json_not_debug_html(self, mocked_is_valid, _):
+        mocked_is_valid.side_effect = RuntimeError("token backend unavailable")
+
+        response = self.client.post(
+            reverse("login"),
+            data=json.dumps({"username": self.user.username, "password": "Strongpass123!"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(
+            response.json(),
+            {"detail": "Login is temporarily unavailable. Please try again later."},
+        )
+        self.assertNotIn(b"<!DOCTYPE html>", response.content)
+
     @patch("api.views.should_enforce_csrf", return_value=False)
     def test_profile_update_validates_only_editable_profile_fields(self, _):
         payload = {
@@ -280,6 +300,57 @@ class AuthValidationViewTests(TestCase):
         self.assertEqual(str(response.data["first_name"][0]), "First name must be at least 2 characters.")
         self.assertEqual(str(response.data["phone"][0]), "Phone must start with 0 or +84.")
         self.assertEqual(str(response.data["region_id"][0]), "Region must be an integer.")
+
+    @patch("api.views.user_views.should_enforce_csrf", return_value=False)
+    def test_password_change_updates_password_and_revokes_other_sessions(self, _):
+        other_session = UserSession.objects.create(
+            user=self.user,
+            refresh_jti="other-refresh-jti",
+            user_agent="other browser",
+        )
+        payload = {
+            "current_password": "Strongpass123!",
+            "password": "Newstrong123!",
+            "confirm_password": "Newstrong123!",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/users/me/password/", payload, format="json")
+        )
+
+        response = UserPasswordChangeView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        other_session.refresh_from_db()
+        self.assertTrue(self.user.check_password("Newstrong123!"))
+        self.assertTrue(other_session.is_revoked)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action_code="auth.password_change",
+                target_id=str(self.user.id),
+            ).exists()
+        )
+
+    @patch("api.views.user_views.should_enforce_csrf", return_value=False)
+    def test_password_change_requires_current_password(self, _):
+        payload = {
+            "current_password": "Wrongpass123!",
+            "password": "Newstrong123!",
+            "confirm_password": "Newstrong123!",
+        }
+        request = self._authenticate(
+            self.factory.post("/api/auth/users/me/password/", payload, format="json")
+        )
+
+        response = UserPasswordChangeView.as_view()(request)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            str(response.data["current_password"][0]),
+            "Current password is incorrect.",
+        )
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("Strongpass123!"))
 
     @patch("api.views.should_enforce_csrf", return_value=False)
     def test_admin_edit_returns_profile_validation_errors(self, _):

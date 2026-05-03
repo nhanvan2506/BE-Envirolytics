@@ -1,24 +1,13 @@
 from django.urls import path
 
 from .monitoring import MonitoringSummaryView
-from .views import activity_views, attachment_views, campaign_views, master_data_views, participation_views
+from .views import activity_views, attachment_views, campaign_views, participation_views
 
 urlpatterns = [
     path(
         "admin/monitoring-summary/",
         MonitoringSummaryView.as_view(),
         name="admin-monitoring-summary",
-    ),
-    path("master-data/", master_data_views.MasterDataListView.as_view(), name="master-data-list"),
-    path(
-        "admin/master-data/",
-        master_data_views.AdminMasterDataListCreateView.as_view(),
-        name="admin-master-data-list-create",
-    ),
-    path(
-        "admin/master-data/<uuid:pk>/",
-        master_data_views.AdminMasterDataDetailView.as_view(),
-        name="admin-master-data-detail",
     ),
     # ============================================================
     # CAMPAIGN ENDPOINTS

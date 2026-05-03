@@ -22,5 +22,6 @@ from .agency_serializers import (
     AgencyCreateSerializer,
     AgencyReadSerializer,
     AgencyUpdateLogoSerializer,
+    AgencyUpdateSerializer,
 )
 from .audit_serializers import AuditLogReadSerializer
