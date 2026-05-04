@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import signal
 from typing import Any, Callable
 
@@ -30,6 +31,12 @@ except ImportError:  # pragma: no cover - handled at runtime
 DEFAULT_TOPIC = "weather.ingest.normalized"
 DEFAULT_GROUP_ID = "weather-ingestion-consumer"
 SERVICE_NAME = "weather-service-ingestion-consumer"
+MAX_LOGGED_ERRORS = 5
+MAX_LOGGED_ERROR_MESSAGE_CHARS = 200
+SENSITIVE_ERROR_PATTERN = re.compile(
+    r"\b(password|token|secret|authorization|api[_-]?key|x-api-key)\b\s*[:=]\s*[^,;]+",
+    re.IGNORECASE,
+)
 
 
 class BadWeatherIngestionMessage(ValueError):
@@ -122,6 +129,31 @@ def decode_weather_ingestion_message(raw_value: bytes | str | None) -> tuple[Any
     return message, provider_info, event_id
 
 
+def _sanitize_error_message(message: Any) -> str:
+    text = str(message).replace("\r", " ").replace("\n", " ")
+    text = SENSITIVE_ERROR_PATTERN.sub(lambda match: f"{match.group(1)}=<redacted>", text)
+    if len(text) > MAX_LOGGED_ERROR_MESSAGE_CHARS:
+        return f"{text[: MAX_LOGGED_ERROR_MESSAGE_CHARS - 3]}..."
+    return text
+
+
+def _summarize_ingestion_errors(errors: Any) -> list[dict[str, Any]]:
+    if not isinstance(errors, list):
+        return []
+
+    summarized_errors = []
+    for error in errors[:MAX_LOGGED_ERRORS]:
+        if isinstance(error, dict):
+            summarized_error: dict[str, Any] = {}
+            if "index" in error:
+                summarized_error["index"] = error["index"]
+            summarized_error["message"] = _sanitize_error_message(error.get("message", error))
+        else:
+            summarized_error = {"message": _sanitize_error_message(error)}
+        summarized_errors.append(summarized_error)
+    return summarized_errors
+
+
 def handle_weather_ingestion_message(
     raw_value: bytes | str | None,
     ingest_func: IngestFunc | None = None,
@@ -151,12 +183,25 @@ def handle_weather_ingestion_message(
         )
         return True
 
+    errors = result.get("errors", []) or []
+    error_count = result.get("error_count", len(errors))
+    if errors or error_count > 0:
+        logger.warning(
+            "Weather ingestion message had record errors event_id=%s created=%s total_received=%s "
+            "error_count=%s errors=%s",
+            event_id,
+            result.get("created"),
+            result.get("total_received"),
+            error_count,
+            _summarize_ingestion_errors(errors),
+        )
+
     logger.info(
         "Processed weather ingestion message event_id=%s created=%s total_received=%s error_count=%s",
         event_id,
         result.get("created"),
         result.get("total_received"),
-        result.get("error_count", len(result.get("errors", []))),
+        error_count,
     )
     return True
 

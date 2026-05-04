@@ -1,3 +1,5 @@
+from datetime import timezone
+
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import StandardScaler, LabelEncoder
@@ -69,6 +71,15 @@ FEATURES = [
   + [f"aqi_roll_min_{w}"  for w in [3, 6, 12, 24, 48, 72]]
 
 TARGET = "us_aqi"
+
+
+def _to_db_timestamp(value):
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize(timezone.utc)
+    else:
+        timestamp = timestamp.tz_convert(timezone.utc)
+    return timestamp.to_pydatetime()
 
 
 def ensure_model_dir() -> Path:
@@ -172,11 +183,11 @@ def load_aqi_from_db(
 
     if after_ts is not None:
         conditions.append("timestamp > :after_ts")
-        params["after_ts"] = pd.Timestamp(after_ts)
+        params["after_ts"] = _to_db_timestamp(after_ts)
 
     if up_to_ts is not None:
         conditions.append("timestamp <= :up_to_ts")
-        params["up_to_ts"] = pd.Timestamp(up_to_ts)
+        params["up_to_ts"] = _to_db_timestamp(up_to_ts)
 
     if provinces is not None and len(provinces) > 0:
         conditions.append("province = ANY(:provinces)")
@@ -243,7 +254,7 @@ def load_context_from_db(
     with engine.connect() as conn:
         df = pd.read_sql(
             query, conn,
-            params={"last_ts": pd.Timestamp(last_ts), "n_rows": n_rows}
+            params={"last_ts": _to_db_timestamp(last_ts), "n_rows": n_rows}
         )
 
     if df.empty:

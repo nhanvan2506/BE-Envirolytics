@@ -85,9 +85,7 @@
                 "justifyMode": "auto",
                 "orientation": "horizontal",
                 "reduceOptions": {
-                    "calcs": [
-                        "lastNotNull"
-                    ],
+                    "calcs": ["lastNotNull"],
                     "fields": "",
                     "values": false
                 },
@@ -533,12 +531,7 @@
     "refresh": "1m",
     "schemaVersion": 39,
     "style": "dark",
-    "tags": [
-        "envirolytics",
-        "prometheus",
-        "services",
-        "local"
-    ],
+    "tags": ["envirolytics", "prometheus", "services", "local"],
     "templating": {
         "list": []
     },
@@ -547,7 +540,7 @@
         "to": "now"
     },
     "timepicker": {},
-    "timezone": "browser",
+    "timezone": "Asia/Ho_Chi_Minh",
     "title": "Envirolytics Service Overview",
     "uid": "envirolytics-overview",
     "version": 1,

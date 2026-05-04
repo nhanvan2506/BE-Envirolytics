@@ -12,10 +12,3 @@ datasources:
       timeInterval: 30s
       queryTimeout: 60s
       httpMethod: POST
-
-  - name: Jaeger
-    uid: jaeger
-    type: jaeger
-    access: proxy
-    url: http://jaeger:16686
-    editable: false

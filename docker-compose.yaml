@@ -435,11 +435,6 @@ services:
             KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
             SERVICE_CONTROL_REDIS_URL: ${AUTH_SERVICE_CONTROL_REDIS_URL:-redis://auth-redis:6379/0}
             SERVICE_CONTROL_SERVICE_NAME: auth-service
-            OTEL_SERVICE_NAME: auth-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         command: /app/start.sh
         volumes:
             - ./services/auth-service:/app
@@ -503,11 +498,6 @@ services:
             KAFKA_CONSUMER_AUTO_OFFSET_RESET: ${KAFKA_CONSUMER_AUTO_OFFSET_RESET:-earliest}
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
             KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
-            OTEL_SERVICE_NAME: auth-audit-consumer
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         command: sh -c "exec /usr/local/bin/python manage.py consume_audit_logs"
         volumes:
             - ./services/auth-service:/app
@@ -556,11 +546,6 @@ services:
             KAFKA_CONSUMER_BATCH_SIZE: ${KAFKA_CONSUMER_BATCH_SIZE:-100}
             KAFKA_CONSUMER_POLL_TIMEOUT: ${KAFKA_CONSUMER_POLL_TIMEOUT:-1.0}
             PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
-            OTEL_SERVICE_NAME: auth-snapshot-cron
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         command: >
             sh -c "
             apt-get update && apt-get install -y --no-install-recommends cron &&
@@ -615,11 +600,6 @@ services:
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
-            OTEL_SERVICE_NAME: campaign-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/campaign-service:/app
             - /dev/null:/app/.env:ro
@@ -655,11 +635,6 @@ services:
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             SPECTACULAR_SERVER_URL: ${FORECAST_SPECTACULAR_SERVER_URL:-http://localhost:8002}
-            OTEL_SERVICE_NAME: forecast-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
             - /dev/null:/app/.env:ro
@@ -711,11 +686,6 @@ services:
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
-            OTEL_SERVICE_NAME: forecast-celery-worker
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
             - /dev/null:/app/.env:ro
@@ -753,11 +723,6 @@ services:
             DB_PORT: 5432
             CELERY_BROKER_URL: ${FORECAST_CELERY_BROKER_URL:-redis://forecast-redis:6379/0}
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
-            OTEL_SERVICE_NAME: forecast-celery-beat
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/forecast-service:/app
             - /dev/null:/app/.env:ro
@@ -810,11 +775,6 @@ services:
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
-            OTEL_SERVICE_NAME: feedback-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/feedback-service:/app
             - /dev/null:/app/.env:ro
@@ -863,11 +823,6 @@ services:
             KAFKA_AUDIT_HMAC_REQUIRED: ${KAFKA_AUDIT_HMAC_REQUIRED:-false}
             KAFKA_AUDIT_HMAC_SECRET: ${KAFKA_AUDIT_HMAC_SECRET:-}
             MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
-            OTEL_SERVICE_NAME: weather-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/weather-service:/app
             - /dev/null:/app/.env:ro
@@ -903,11 +858,6 @@ services:
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             WEATHER_INGEST_KAFKA_TOPIC: ${WEATHER_INGEST_KAFKA_TOPIC:-weather.ingest.normalized}
             WEATHER_INGEST_KAFKA_GROUP_ID: ${WEATHER_INGEST_KAFKA_GROUP_ID:-weather-ingestion-consumer}
-            OTEL_SERVICE_NAME: weather-ingestion-consumer
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         command: sh -c "exec /usr/local/bin/python manage.py consume_weather_ingestion"
         volumes:
             - ./services/weather-service:/app
@@ -952,11 +902,6 @@ services:
             KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
             KAFKA_AUDIT_TOPIC: ${KAFKA_AUDIT_TOPIC:-audit-logs}
             MONITORING_SERVICE_TOKEN: ${MONITORING_SERVICE_TOKEN:?Set MONITORING_SERVICE_TOKEN in local shell or env file before running compose}
-            OTEL_SERVICE_NAME: solutions-service
-            OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-            OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
-            OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
-            OTEL_LOGS_EXPORTER: ${OTEL_LOGS_EXPORTER:-none}
         volumes:
             - ./services/solutions-service:/app
             - /dev/null:/app/.env:ro
@@ -1081,20 +1026,6 @@ services:
             echo 'Done.'; exit 0;"
         restart: 'no'
 
-    # --- JAEGER ---
-    jaeger:
-        image: jaegertracing/all-in-one:1.62.0
-        container_name: jaeger
-        restart: unless-stopped
-        environment:
-            COLLECTOR_OTLP_ENABLED: 'true'
-        ports:
-            - '16686:16686'
-            - '4317:4317'
-            - '4318:4318'
-        networks:
-            - app-network
-
     # --- PROMETHEUS ---
     prometheus:
         image: prom/prometheus:v2.53.3
@@ -1136,7 +1067,6 @@ services:
             - grafana_data:/var/lib/grafana
         depends_on:
             - prometheus
-            - jaeger
         ports:
             - '3000:3000'
         networks:
