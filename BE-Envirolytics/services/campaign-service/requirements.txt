@@ -1,0 +1,7 @@
+Django>=4.2
+djangorestframework
+django-environ
+psycopg2-binary
+uuid6
+djangorestframework-simplejwt
+django-filter

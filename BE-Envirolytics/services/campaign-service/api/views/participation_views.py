@@ -1,0 +1,239 @@
+import json
+import logging
+import urllib.error
+import urllib.request
+
+from rest_framework import generics, status
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from ..models import Activity, Participant
+from ..permissions import IsOwnerOrAdmin
+from ..serializers import ParticipantSerializer
+
+logger = logging.getLogger(__name__)
+
+
+class ActivityParticipantListView(generics.ListAPIView):
+    """
+    List participants for a specific activity.
+    Scoped by both activity_pk and campaign_pk to prevent access to participants from other activities/campaigns.
+    """
+
+    serializer_class = ParticipantSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        """
+        Filter participants by activity and campaign to prevent data leakage.
+        """
+        campaign_id = self.kwargs.get("pk")
+        activity_pk = self.kwargs.get("activity_pk")
+
+        return Participant.objects.filter(
+            activity_id=activity_pk, activity__campaign_id=campaign_id
+        ).select_related("activity__campaign")
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            self._populate_user_details(page, request)
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        self._populate_user_details(queryset, request)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
+
+    def _populate_user_details(self, participants, request):
+        token = None
+        auth_header = request.headers.get("Authorization")
+        if auth_header:
+            token = auth_header
+        else:
+            cookie_token = request.COOKIES.get("access_token")
+            if cookie_token:
+                token = f"Bearer {cookie_token}"
+
+        if not token:
+            logger.warning("No token found for user details population")
+            return
+
+        for participant in participants:
+            if not participant.user_name or not participant.user_email:
+                try:
+                    logger.info(f"Fetching details for user {participant.user_id}")
+                    # Call auth-service
+                    url = f"http://auth-service:8000/api/auth/users/{participant.user_id}/name/"
+                    req = urllib.request.Request(url)
+                    req.add_header("Authorization", token)
+
+                    with urllib.request.urlopen(req, timeout=2) as response:
+                        if response.status == 200:
+                            data = json.loads(response.read().decode())
+                            first_name = data.get("first_name", "")
+                            last_name = data.get("last_name", "")
+                            email = data.get("email", "")
+                            full_name = f"{first_name} {last_name}".strip()
+
+                            logger.info(
+                                f"Got details for {participant.user_id}: {full_name} <{email}>"
+                            )
+
+                            updated = False
+                            if full_name and not participant.user_name:
+                                participant.user_name = full_name
+                                updated = True
+
+                            if email and not participant.user_email:
+                                participant.user_email = email
+                                updated = True
+
+                            if updated:
+                                participant.save(
+                                    update_fields=["user_name", "user_email"]
+                                )
+                                logger.info(
+                                    f"Updated participant {participant.user_id}"
+                                )
+                except Exception as e:
+                    # Log error but don't fail the request
+                    logger.error(
+                        f"Failed to fetch user details for {participant.user_id}: {e}"
+                    )
+                    pass
+
+
+class ActivityParticipantCreateView(generics.CreateAPIView):
+    """
+    Create participation entry (join activity).
+    Ensures user is authenticated and prevents duplicate joins.
+    """
+
+    serializer_class = ParticipantSerializer
+    permission_classes = [IsAuthenticated]
+
+    def create(self, request, *args, **kwargs):
+        user_id = getattr(request.user, "id", None)
+        activity_pk = self.kwargs.get("activity_pk")
+        campaign_id = self.kwargs.get("pk")
+
+        if not user_id:
+            raise ValidationError(
+                {"detail": "User information not available from token"}
+            )
+
+        # check activity belongs to campaign
+        if not Activity.objects.filter(
+            id=activity_pk, campaign_id=campaign_id
+        ).exists():
+            raise NotFound("Activity not found in this campaign")
+
+        # prevent duplicate join
+        if Participant.objects.filter(
+            activity_id=activity_pk, user_id=user_id
+        ).exists():
+            raise ValidationError(
+                {"detail": "You are already a participant in this activity"}
+            )
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        # set server-side (do not trust request.data for user_id or activity_id)
+        first_name = getattr(request.user, "first_name", "").strip()
+        last_name = getattr(request.user, "last_name", "").strip()
+        full_name = f"{first_name} {last_name}".strip()
+        user_name = (
+            full_name
+            or getattr(request.user, "username", "")
+            or getattr(request.user, "email", "")
+            or "Unknown User"
+        )
+        user_email = getattr(request.user, "email", "")
+
+        serializer.save(
+            user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
+            activity_id=activity_pk,
+            status="pending",
+        )
+
+        headers = self.get_success_headers(serializer.data)
+        return Response(
+            serializer.data, status=status.HTTP_201_CREATED, headers=headers
+        )
+
+
+class ActivityParticipantRetrieveUpdateDestroyView(
+    generics.RetrieveUpdateDestroyAPIView
+):
+    """
+    Retrieve, Update, or Delete a specific participant.
+    Only the participant (owner) or admin can modify.
+    """
+
+    serializer_class = ParticipantSerializer
+    permission_classes = [IsOwnerOrAdmin]
+    lookup_url_kwarg = "participant_pk"
+
+    def get_queryset(self):
+        """
+        Scope queryset to prevent accessing participants from other activities/campaigns.
+        """
+        campaign_id = self.kwargs.get("pk")
+        activity_pk = self.kwargs.get("activity_pk")
+
+        return Participant.objects.filter(
+            activity_id=activity_pk, activity__campaign_id=campaign_id
+        ).select_related("activity__campaign")
+
+
+class ActivityParticipantDetailView(generics.RetrieveAPIView):
+    """
+    Retrieve a participant's details (read-only).
+    Scoped by campaign and activity to prevent unauthorized access.
+    """
+
+    serializer_class = ParticipantSerializer
+    permission_classes = [IsAuthenticated]
+    lookup_url_kwarg = "participant_pk"
+
+    def get_queryset(self):
+        """
+        Scope queryset to only participants from the requested activity/campaign.
+        """
+        campaign_id = self.kwargs.get("pk")
+        activity_pk = self.kwargs.get("activity_pk")
+
+        return Participant.objects.filter(
+            activity_id=activity_pk, activity__campaign_id=campaign_id
+        ).select_related("activity__campaign")
+
+
+class ActivityParticipantCheckJoinedView(generics.GenericAPIView):
+    """
+    Check if the current user has joined a specific activity.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        user_id = getattr(request.user, "id", None)
+        activity_pk = self.kwargs.get("activity_pk")
+        campaign_id = self.kwargs.get("pk")
+
+        if not user_id:
+            return Response({"is_joined": False}, status=status.HTTP_200_OK)
+
+        is_joined = Participant.objects.filter(
+            activity_id=activity_pk,
+            activity__campaign_id=campaign_id,
+            user_id=user_id,
+        ).exists()
+
+        return Response({"is_joined": is_joined}, status=status.HTTP_200_OK)
