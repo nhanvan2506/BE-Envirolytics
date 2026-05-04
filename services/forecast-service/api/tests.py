@@ -1,9 +1,9 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import resolve, reverse
 from django.utils import timezone
 
@@ -154,3 +154,37 @@ class ForecastMonitoringSummaryTests(TestCase):
             "model_artifacts_unavailable",
         )
         self.assertTrue(data["partial_data"])
+
+
+class AirIncrementalTimestampParameterTests(SimpleTestCase):
+    def test_load_context_binds_last_ts_as_datetime(self):
+        from incremental_learning.air_incremental import incremental_learning as air_learning
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+        class FakeEngine:
+            def connect(self):
+                return FakeConnection()
+
+        captured = {}
+
+        def fake_read_sql(query, conn, params):
+            captured["params"] = params
+            return air_learning.pd.DataFrame()
+
+        with patch.object(air_learning, "get_db_engine", return_value=FakeEngine()), patch.object(
+            air_learning.pd,
+            "read_sql",
+            side_effect=fake_read_sql,
+        ):
+            air_learning.load_context_from_db("2026-05-04T04:00:00Z", n_rows=1)
+
+        last_ts = captured["params"]["last_ts"]
+        self.assertIsInstance(last_ts, datetime)
+        self.assertIsNotNone(last_ts.tzinfo)
+        self.assertIsNotNone(last_ts.tzinfo.utcoffset(last_ts))
