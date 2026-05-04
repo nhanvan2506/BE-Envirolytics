@@ -53,70 +53,70 @@ provinces = {
     "VinhLong": (10.2537, 105.9722), "VinhPhuc": (21.3609, 105.5470), "YenBai": (21.7168, 104.8985),
 }
 
-_PROVINCE_COORDS: dict[int, tuple[float, float]] = {
-    89: (10.5149, 105.1132),  # An Giang
-    77: (10.5438, 107.1887),  # Ba Ria - Vung Tau
-    95: (9.2858,  105.7244),  # Bac Lieu
-    24: (21.2951, 106.2008),  # Bac Giang
-    6:  (22.5844, 105.8333),  # Bac Kan
-    27: (21.1883, 106.0667),  # Bac Ninh
-    83: (10.2375, 106.3750),  # Ben Tre
-    74: (11.1667, 106.6667),  # Binh Duong
-    52: (13.7829, 109.2196),  # Binh Dinh
-    70: (11.7516, 106.7231),  # Binh Phuoc
-    60: (11.0904, 108.0978),  # Binh Thuan
-    96: (9.1768,  105.1524),  # Ca Mau
-    4:  (22.6657, 106.2579),  # Cao Bang
-    92: (10.0452, 105.7469),  # Can Tho
-    48: (16.0471, 108.2062),  # Da Nang
-    66: (12.7100, 108.2377),  # Dak Lak
-    67: (12.0041, 107.6941),  # Dak Nong
-    11: (21.3870, 103.0159),  # Dien Bien
-    75: (10.9500, 106.8167),  # Dong Nai
-    87: (10.4938, 105.6889),  # Dong Thap
-    81: (13.8098, 108.1094),  # Gia Lai
-    2:  (22.8233, 104.9836),  # Ha Giang
-    35: (20.5416, 105.9633),  # Ha Nam
-    1:  (21.0285, 105.8542),  # Ha Noi
-    42: (18.3428, 105.9057),  # Ha Tinh
-    30: (20.9399, 106.3307),  # Hai Duong
-    31: (20.8651, 106.6838),  # Hai Phong
-    93: (9.7795,  105.4616),  # Hau Giang
-    17: (20.8270, 105.3400),  # Hoa Binh
-    79: (10.8231, 106.6297),  # Ho Chi Minh City
-    33: (20.6464, 106.0511),  # Hung Yen
-    56: (12.2490, 109.1909),  # Khanh Hoa
-    91: (10.0128, 105.0809),  # Kien Giang
-    62: (14.6612, 107.9947),  # Kon Tum
-    12: (22.3970, 103.4580),  # Lai Chau
-    68: (11.9465, 108.4419),  # Lam Dong
-    20: (21.8537, 106.7610),  # Lang Son
-    10: (22.4856, 103.9707),  # Lao Cai
-    80: (10.6956, 106.2431),  # Long An
-    36: (20.4339, 106.1773),  # Nam Dinh
-    40: (18.7994, 105.6870),  # Nghe An
-    37: (20.2500, 105.9750),  # Ninh Binh
-    58: (11.7617, 108.8622),  # Ninh Thuan
-    25: (21.3264, 105.1340),  # Phu Tho
-    54: (13.1026, 109.0919),  # Phu Yen
-    44: (17.5000, 106.3333),  # Quang Binh
-    49: (15.5763, 108.0186),  # Quang Nam
-    51: (15.1211, 108.8049),  # Quang Ngai
-    22: (21.0064, 107.2922),  # Quang Ninh
-    45: (16.7500, 107.0833),  # Quang Tri
-    94: (9.5999,  105.9719),  # Soc Trang
-    14: (21.3270, 103.9180),  # Son La
-    72: (11.3670, 106.1190),  # Tay Ninh
-    34: (20.4500, 106.3400),  # Thai Binh
-    19: (21.5943, 105.8480),  # Thai Nguyen
-    38: (19.8075, 105.7764),  # Thanh Hoa
-    46: (16.4637, 107.5905),  # Thua Thien Hue
-    82: (10.4492, 106.3451),  # Tien Giang
-    84: (9.9472,  106.3422),  # Tra Vinh
-    8:  (21.8143, 105.2143),  # Tuyen Quang
-    86: (10.2537, 105.9722),  # Vinh Long
-    26: (21.3609, 105.5470),  # Vinh Phuc
-    15: (21.7168, 104.8985),  # Yen Bai
+_PROVINCE_COORDS: dict[str, tuple[float, float]] = {
+    "AnGiang": (10.5149, 105.1132),  # An Giang
+    "BaRiaVungTau": (10.5438, 107.1887),  # Ba Ria - Vung Tau
+    "BacLieu": (9.2858,  105.7244),  # Bac Lieu
+    "BacGiang": (21.2951, 106.2008),  # Bac Giang
+    "BacKan": (22.5844, 105.8333),  # Bac Kan
+    "BacNinh": (21.1883, 106.0667),  # Bac Ninh
+    "BenTre": (10.2375, 106.3750),  # Ben Tre
+    "BinhDuong": (11.1667, 106.6667),  # Binh Duong
+    "BinhDinh": (13.7829, 109.2196),  # Binh Dinh
+    "BinhPhuoc": (11.7516, 106.7231),  # Binh Phuoc
+    "BinhThuan": (11.0904, 108.0978),  # Binh Thuan
+    "CaMau": (9.1768,  105.1524),  # Ca Mau
+    "CaoBang": (22.6657, 106.2579),  # Cao Bang
+    "CanTho": (10.0452, 105.7469),  # Can Tho
+    "DaNang": (16.0471, 108.2062),  # Da Nang
+    "DakLak": (12.7100, 108.2377),  # Dak Lak
+    "DakNong": (12.0041, 107.6941),  # Dak Nong
+    "DienBien": (21.3870, 103.0159),  # Dien Bien
+    "DongNai": (10.9500, 106.8167),  # Dong Nai
+    "DongThap": (10.4938, 105.6889),  # Dong Thap
+    "GiaLai": (13.8098, 108.1094),  # Gia Lai
+    "HaGiang": (22.8233, 104.9836),  # Ha Giang
+    "HaNam": (20.5416, 105.9633),  # Ha Nam
+    "HaNoi": (21.0285, 105.8542),  # Ha Noi
+    "HaTinh": (18.3428, 105.9057),  # Ha Tinh
+    "HaiDuong": (20.9399, 106.3307),  # Hai Duong
+    "HaiPhong": (20.8651, 106.6838),  # Hai Phong
+    "HauGiang": (9.7795,  105.4616),  # Hau Giang
+    "HoaBinh": (20.8270, 105.3400),  # Hoa Binh
+    "HoChiMinh": (10.8231, 106.6297),  # Ho Chi Minh City
+    "HungYen": (20.6464, 106.0511),  # Hung Yen
+    "KhanhHoa": (12.2490, 109.1909),  # Khanh Hoa
+    "KienGiang": (10.0128, 105.0809),  # Kien Giang
+    "KonTum": (14.6612, 107.9947),  # Kon Tum
+    "LaiChau": (22.3970, 103.4580),  # Lai Chau
+    "LamDong": (11.9465, 108.4419),  # Lam Dong
+    "LangSon": (21.8537, 106.7610),  # Lang Son
+    "LaoCai": (22.4856, 103.9707),  # Lao Cai
+    "LongAn": (10.6956, 106.2431),  # Long An
+    "NamDinh": (20.4339, 106.1773),  # Nam Dinh
+    "NgheAn": (18.7994, 105.6870),  # Nghe An
+    "NinhBinh": (20.2500, 105.9750),  # Ninh Binh
+    "NinhThuan": (11.7617, 108.8622),  # Ninh Thuan
+    "PhuTho": (21.3264, 105.1340),  # Phu Tho
+    "PhuYen": (13.1026, 109.0919),  # Phu Yen
+    "QuangBinh": (17.5000, 106.3333),  # Quang Binh
+    "QuangNam": (15.5763, 108.0186),  # Quang Nam
+    "QuangNgai": (15.1211, 108.8049),  # Quang Ngai
+    "QuangNinh": (21.0064, 107.2922),  # Quang Ninh
+    "QuangTri": (16.7500, 107.0833),  # Quang Tri
+    "SocTrang": (9.5999,  105.9719),  # Soc Trang
+    "SonLa": (21.3270, 103.9180),  # Son La
+    "TayNinh": (11.3670, 106.1190),  # Tay Ninh
+    "ThaiBinh": (20.4500, 106.3400),  # Thai Binh
+    "ThaiNguyen": (21.5943, 105.8480),  # Thai Nguyen
+    "ThanhHoa": (19.8075, 105.7764),  # Thanh Hoa
+    "ThuaThienHue": (16.4637, 107.5905),  # Thua Thien Hue
+    "TienGiang": (10.4492, 106.3451),  # Tien Giang
+    "TraVinh": (9.9472,  106.3422),  # Tra Vinh
+    "TuyenQuang": (21.8143, 105.2143),  # Tuyen Quang
+    "VinhLong": (10.2537, 105.9722),  # Vinh Long
+    "VinhPhuc": (21.3609, 105.5470),  # Vinh Phuc
+    "YenBai": (21.7168, 104.8985),  # Yen Bai
 }
 
 
@@ -309,6 +309,7 @@ def _perturb_aqi_context(
             continue
         column_name = _resolve_column(perturbed, aliases)
         if column_name:
+            perturbed[column_name] = perturbed[column_name].astype(float)
             perturbed.loc[mask, column_name] = (
                 perturbed.loc[mask, column_name] * factor
             ).clip(lower=0)
@@ -318,57 +319,109 @@ def _perturb_aqi_context(
     return perturbed
 
 
+# def _run_lightgbm(
+#     checkpoint: dict,
+#     context: pd.DataFrame,
+#     province_code: str,
+#     horizon_hours: int,
+# ) -> list[float]:
+#     models = checkpoint["models"]
+#     scaler = checkpoint["scaler"]
+#     features = checkpoint["features"]
+#     seq_len = checkpoint["seq_len"]
+#     pred_len = checkpoint["pred_len"]
+
+#     context = _engineer_aqi_features(context)
+#     province_col = _find_province_col(context)
+#     province_context = (
+#         context[context[province_col].astype(str) == str(province_code)]
+#         if province_col
+#         else context
+#     )
+#     if province_context.empty:
+#         raise ValueError(f"No context rows found for province_code={province_code}.")
+
+#     window = province_context.tail(seq_len).copy()
+#     if len(window) < seq_len:
+#         raise ValueError(
+#             f"Not enough context rows for province_code={province_code}; expected {seq_len}, got {len(window)}."
+#         )
+
+#     missing_features = [feature for feature in features if feature not in window.columns]
+#     if missing_features:
+#         raise ValueError(f"Missing feature columns in AQI context: {missing_features}")
+
+#     window[features] = scaler.transform(window[features])
+#     model_input = window[features].values.flatten().reshape(1, -1)
+
+#     if isinstance(models, list) and len(models) == pred_len:
+#         predictions = [float(model.predict(model_input)[0]) for model in models]
+#     else:
+#         model = models[0] if isinstance(models, list) else models
+#         raw_output = model.predict(model_input)[0]
+#         predictions = raw_output.tolist() if hasattr(raw_output, "tolist") else [float(raw_output)]
+
+#     return predictions[:horizon_hours]
+
 def _run_lightgbm(
     checkpoint: dict,
     context: pd.DataFrame,
     province_code: str,
     horizon_hours: int,
 ) -> list[float]:
-    models = checkpoint["models"]
-    scaler = checkpoint["scaler"]
-    features = checkpoint["features"]
-    seq_len = checkpoint["seq_len"]
-    pred_len = checkpoint["pred_len"]
+    models    = checkpoint["models"]       # dict: {1: model, 2: model, ..., pred_len: model}
+    scaler    = checkpoint["scaler"]
+    features  = checkpoint["features"]
+    pred_len  = checkpoint["pred_len"]
+    le        = checkpoint["label_encoder"]
 
+    # --- validate province ---
+    if province_code not in le.classes_:
+        raise ValueError(f"Province {province_code!r} not found in label encoder. "
+                         f"Known: {le.classes_.tolist()}")
+    province_id = int(le.transform([province_code])[0])
+
+    # --- feature engineering (same as run_air_inference) ---
     context = _engineer_aqi_features(context)
+
     province_col = _find_province_col(context)
     province_context = (
         context[context[province_col].astype(str) == str(province_code)]
         if province_col
         else context
-    )
+    ).sort_values(province_col)  # keep sort consistent
+
     if province_context.empty:
-        raise ValueError(f"No context rows found for province_code={province_code}.")
+        raise ValueError(f"No context rows found for province_code={province_code!r}.")
 
-    window = province_context.tail(seq_len).copy()
-    if len(window) < seq_len:
-        raise ValueError(
-            f"Not enough context rows for province_code={province_code}; expected {seq_len}, got {len(window)}."
-        )
+    # --- use only the latest single row, just like run_air_inference ---
+    latest_row = province_context.tail(1)
 
-    missing_features = [feature for feature in features if feature not in window.columns]
-    if missing_features:
-        raise ValueError(f"Missing feature columns in AQI context: {missing_features}")
+    missing = [f for f in features if f not in latest_row.columns]
+    if missing:
+        raise ValueError(f"Missing feature columns: {missing}")
 
-    window[features] = scaler.transform(window[features])
-    model_input = window[features].values.flatten().reshape(1, -1)
+    if latest_row[features].isnull().any().any():
+        raise ValueError("Not enough history to build AQI features (NaN in latest row).")
 
-    if isinstance(models, list) and len(models) == pred_len:
-        predictions = [float(model.predict(model_input)[0]) for model in models]
-    else:
-        model = models[0] if isinstance(models, list) else models
-        raw_output = model.predict(model_input)[0]
-        predictions = raw_output.tolist() if hasattr(raw_output, "tolist") else [float(raw_output)]
+    # --- scale + append province_id, matching run_air_inference exactly ---
+    base_scaled = scaler.transform(latest_row[features].values)          # (1, n_features)
+    base_row    = np.column_stack([base_scaled, [[province_id]]])         # (1, n_features + 1)
 
-    return predictions[:horizon_hours]
+    # --- predict across all horizon steps ---
+    # models is keyed 1..pred_len
+    preds = [
+        float(models[h].predict(base_row)[0])
+        for h in range(1, pred_len + 1)
+    ]
 
+    return preds[:horizon_hours]
 
 WEATHER_COLUMN_ALIASES = {
     "temperature_factor": ("temperature", "temp"),
     "rain_factor": ("rainprobability", "rainprob", "rain"),
     "wind_speed_factor": ("windspeed", "wind"),
 }
-
 
 def _perturb_weather_context(
     context: pd.DataFrame,
@@ -495,6 +548,7 @@ class InternalAQIWhatIfView(View):
 
         context = pd.DataFrame(checkpoint[context_key])
         context = _assign_province_codes(context)
+        print(context["province_code"].unique())
         print("DEBUG hay context columns:", context.columns.tolist(), flush=True) 
         timestamp_col = _find_timestamp_col(context)
         if not timestamp_col:
