@@ -4,3 +4,4 @@ django-environ
 psycopg2-binary
 uuid6
 djangorestframework-simplejwt
+environ

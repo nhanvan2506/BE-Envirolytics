@@ -1,4 +1,5 @@
 import pandas as pd
+import io
 from sqlalchemy import create_engine, text
 
 # ── CONFIG ─────────────────────────────────────────────
@@ -11,6 +12,7 @@ DB_USER = "forecast_user"
 DB_PASSWORD = "forecast_password"
 
 TABLE_NAME = "air_quality_data"
+TEMP_TABLE = "temp_air_quality_upload"
 
 # ── 1. CONNECT DB ─────────────────────────────────────
 engine = create_engine(
@@ -18,7 +20,7 @@ engine = create_engine(
 )
 
 # ── 2. LOAD CSV ───────────────────────────────────────
-print("Loading CSV...")
+print("📥 Loading CSV...")
 df = pd.read_csv(CSV_PATH)
 
 df = df.rename(columns={
@@ -27,7 +29,7 @@ df = df.rename(columns={
 })
 
 # ── 3. CLEAN TIME ─────────────────────────────────────
-print("Processing timestamp...")
+print("🕒 Processing timestamp...")
 df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
 df = df.dropna(subset=["timestamp"])
 
@@ -40,24 +42,55 @@ REQUIRED_COLUMNS = [
 ]
 
 df = df[REQUIRED_COLUMNS].copy()
-print(f"Loaded rows: {len(df):,}")
+print(f"✅ Loaded rows: {len(df):,}")
 
 if df.empty:
-    print("No data to insert.")
+    print("❌ No data to insert.")
     exit()
 
 # ── 5. DROP DUPLICATES ────────────────────────────────
-print("Dropping duplicates...")
+print("🧹 Dropping duplicates...")
 df = df.drop_duplicates(subset=["province", "timestamp"])
 
 # ── 6. CREATE TEMP TABLE ──────────────────────────────
-print("Creating temp table...")
-temp_table = "temp_air_quality_upload"
-df.to_sql(temp_table, engine, if_exists="replace", index=False)
+print("⚙️ Creating temp table...")
 
-# ── 7. INSERT DATA ────────────────────────────────────
-print("Inserting data...")
-with engine.connect() as conn:
+with engine.begin() as conn:
+    conn.execute(text(f"DROP TABLE IF EXISTS {TEMP_TABLE};"))
+    conn.execute(text(f"""
+        CREATE TABLE {TEMP_TABLE} AS
+        SELECT * FROM {TABLE_NAME} LIMIT 0;
+    """))
+
+# ── 7. COPY DATA (FASTEST) ────────────────────────────
+print("⚡ Copying data to temp table...")
+
+buffer = io.StringIO()
+df.to_csv(buffer, index=False, header=False)
+buffer.seek(0)
+
+with engine.raw_connection() as conn:
+    cursor = conn.cursor()
+
+    cursor.copy_expert(
+        f"""
+        COPY {TEMP_TABLE} (
+            timestamp, province, latitude, longitude,
+            us_aqi, us_aqi_pm2_5, us_aqi_pm10,
+            us_aqi_nitrogen_dioxide, us_aqi_carbon_monoxide,
+            us_aqi_ozone, us_aqi_sulphur_dioxide
+        )
+        FROM STDIN WITH CSV
+        """,
+        buffer
+    )
+
+    conn.commit()
+
+# ── 8. UPSERT ─────────────────────────────────────────
+print("📥 Inserting into main table...")
+
+with engine.begin() as conn:
     conn.execute(text(f"""
         INSERT INTO {TABLE_NAME} (
             timestamp, province, latitude, longitude,
@@ -70,10 +103,14 @@ with engine.connect() as conn:
             us_aqi, us_aqi_pm2_5, us_aqi_pm10,
             us_aqi_nitrogen_dioxide, us_aqi_carbon_monoxide,
             us_aqi_ozone, us_aqi_sulphur_dioxide
-        FROM {temp_table}
+        FROM {TEMP_TABLE}
         ON CONFLICT (province, timestamp) DO NOTHING;
     """))
-    conn.execute(text(f"DROP TABLE {temp_table};"))
-    conn.commit()
 
-print("✅ Done inserting air quality data!")
+# ── 9. CLEANUP ────────────────────────────────────────
+print("🧹 Cleaning temp table...")
+
+with engine.begin() as conn:
+    conn.execute(text(f"DROP TABLE IF EXISTS {TEMP_TABLE};"))
+
+print("🚀 DONE — FAST INSERT")

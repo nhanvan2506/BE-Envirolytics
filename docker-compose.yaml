@@ -206,8 +206,8 @@ services:
   # --- SOLUTIONS SERVICE ---
   solutions-service:
     build:
-      context: ./services/solutions-service
-      dockerfile: ./Dockerfile
+      context: .                                        # ← project root
+      dockerfile: ./services/solutions-service/Dockerfile
     container_name: solutions-service
     restart: on-failure
     env_file:
