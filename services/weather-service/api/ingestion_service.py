@@ -242,17 +242,23 @@ def parse_and_prepare_instance(
         _validate_common_values(common_kwargs)
 
         if record_type == DataType.WEATHER:
-            temp_c = _to_decimal(
-                _first_present(data, "temp_c", "temperature_c", "temperature"),
-                "temp_c",
+            temp_value = _first_present(data, "temp_c", "temperature_c", "temperature")
+            temp_c = _to_decimal(temp_value, "temp_c") if temp_value is not None else None
+            if temp_c is not None and (temp_c < -100 or temp_c > 100):
+                raise ValueError("temp_c must be between -100 and 100")
+
+            humidity_value = _first_present(data, "humidity_pct", "humidity")
+            humidity_pct = (
+                _to_decimal(humidity_value, "humidity_pct") if humidity_value is not None else None
             )
-            humidity_pct = _to_decimal(
-                _first_present(data, "humidity_pct", "humidity"), "humidity_pct"
-            )
-            if humidity_pct < 0 or humidity_pct > 100:
+            if humidity_pct is not None and (humidity_pct < 0 or humidity_pct > 100):
                 raise ValueError("humidity_pct must be between 0 and 100")
-            wind_speed_mps = _to_decimal(
-                _first_present(data, "wind_speed_mps", "wind_speed"), "wind_speed_mps"
+
+            wind_speed_value = _first_present(data, "wind_speed_mps", "wind_speed")
+            wind_speed_mps = (
+                _to_decimal(wind_speed_value, "wind_speed_mps")
+                if wind_speed_value is not None
+                else None
             )
             _validate_non_negative(wind_speed_mps, "wind_speed_mps")
 
@@ -378,6 +384,18 @@ def _existing_unique_keys(model, objects: List[Any]) -> set[tuple[int | None, An
     return set(queryset.values_list("provider_id", "observed_at", "region_id"))
 
 
+def _non_empty_model_fields(instance: Any) -> Dict[str, Any]:
+    values = {}
+    excluded_fields = {"id", "provider", "provider_id", "observed_at", "region_id", "ingested_at"}
+    for field in instance._meta.concrete_fields:
+        if field.name in excluded_fields:
+            continue
+        value = getattr(instance, field.name)
+        if value is not None:
+            values[field.name] = value
+    return values
+
+
 def _bulk_create_count_new(model, objects: List[Any], batch_size: int) -> int:
     existing_keys = _existing_unique_keys(model, objects)
     unique_objects_by_key = {}
@@ -395,6 +413,25 @@ def _bulk_create_count_new(model, objects: List[Any], batch_size: int) -> int:
             ignore_conflicts=True,
         )
     return len(new_keys)
+
+
+def _upsert_weather_objects(objects: List[Weather], batch_size: int) -> int:
+    unique_objects_by_key = {}
+    for obj in objects:
+        unique_objects_by_key[_instance_unique_key(obj)] = obj
+
+    created_count = 0
+    for obj in unique_objects_by_key.values():
+        lookup = {
+            "provider": obj.provider,
+            "observed_at": obj.observed_at,
+            "region_id": obj.region_id,
+        }
+        defaults = _non_empty_model_fields(obj)
+        _, created = Weather.objects.update_or_create(defaults=defaults, **lookup)
+        if created:
+            created_count += 1
+    return created_count
 
 
 @transaction.atomic
@@ -466,7 +503,7 @@ def ingest_payload(
     # Bulk save each model type
     try:
         if weather_objs:
-            created_count += _bulk_create_count_new(Weather, weather_objs, batch_size)
+            created_count += _upsert_weather_objects(weather_objs, batch_size)
         if air_objs:
             created_count += _bulk_create_count_new(Air, air_objs, batch_size)
         if rain_objs:
