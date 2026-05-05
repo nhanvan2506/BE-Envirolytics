@@ -1,0 +1,45 @@
+# Virtual envs
+venv/
+env/
+.env/
+myenv/
+.venv/
+ENV/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Logs
+*.log
+
+# Databases
+db.sqlite3
+*.sqlite3
+
+# Env / secrets
+.env
+
+# IDE / editor
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Django (optional)
+static/
+staticfiles/
+media/
+
+**/*.pt
+**/*.pkl
+**/*.pth
+**/*.csv
+**/*.grib
+**/*.npz
+**/*.json
+**/*.png
+**/*.jpg
+**/*.joblib
+**/*.jpeg
+**/*.cfg
