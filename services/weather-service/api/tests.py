@@ -1,6 +1,7 @@
 import json
 import socket
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
@@ -507,7 +508,7 @@ class APITests(TestCase):
     def test_ingest_duplicate_skipped(self):
         """
         POST the same weather record twice. The second should be silently
-        skipped by the unique constraint + ignore_conflicts.
+        skipped by the weather upsert path.
         """
         payload = [
             {
@@ -548,6 +549,41 @@ class APITests(TestCase):
         self.assertEqual(resp2.json()["created"], 0)
         self.assertEqual(self.provider.last_sync_at, first_last_sync_at)
 
+    def test_ingest_weather_and_uv_updates_same_record(self):
+        observed_at = "2026-03-19T12:00:00Z"
+        weather_record = {
+            "type": "WEATHER",
+            "observed_at": observed_at,
+            "region_id": 1,
+            "temp_c": 28.5,
+            "humidity_pct": 65.0,
+            "wind_speed_mps": 3.2,
+        }
+        uv_record = {
+            "type": "WEATHER",
+            "observed_at": observed_at,
+            "region_id": 1,
+            "uv": 7.4,
+        }
+
+        first_result = ingestion_service.ingest_payload(
+            weather_record,
+            provider_info={"id": self.provider.id},
+        )
+        second_result = ingestion_service.ingest_payload(
+            uv_record,
+            provider_info={"id": self.provider.id},
+        )
+
+        self.assertEqual(first_result["created"], 1)
+        self.assertEqual(second_result["created"], 0)
+        self.assertEqual(Weather.objects.filter(provider=self.provider, region_id=1).count(), 1)
+
+        weather = Weather.objects.get(provider=self.provider, region_id=1)
+        self.assertEqual(weather.temp_c, Decimal("28.50"))
+        self.assertEqual(weather.humidity_pct, Decimal("65.00"))
+        self.assertEqual(weather.wind_speed_mps, Decimal("3.20"))
+        self.assertEqual(weather.uv, Decimal("7.40"))
 
     def test_ingestion_validation_rejects_invalid_values_and_preserves_zero(self):
         future_time = timezone.now() + timedelta(minutes=10)

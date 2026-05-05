@@ -126,6 +126,31 @@ services:
             timeout: 5s
             retries: 5
 
+    # --- WHAT-IF SCENARIO DATABASE ---
+    whatif-db:
+        image: postgres:17-alpine
+        container_name: whatif-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${WHATIF_DB_NAME:-whatif_db}
+            POSTGRES_USER: ${WHATIF_DB_USER:-whatif_user}
+            POSTGRES_PASSWORD: ${WHATIF_DB_PASSWORD:?Set WHATIF_DB_PASSWORD in local shell or env file before running compose}
+        volumes:
+            - whatif_db_data:/var/lib/postgresql/data
+        networks:
+            - app-network
+        ports:
+            - '5438:5432'
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -U ${WHATIF_DB_USER:-whatif_user} -d ${WHATIF_DB_NAME:-whatif_db}',
+                ]
+            interval: 5s
+            timeout: 5s
+            retries: 5
+
     # --- SOLUTIONS DATABASE ---
     # Temporarily disabled: solutions-service currently runs without a database or migrations.
     # Re-enable this block together with solutions-migrate and the solutions-service DB env/depends_on entries.
@@ -356,6 +381,33 @@ services:
             - ./shared:/app/shared
         depends_on:
             weather-db:
+                condition: service_healthy
+        networks:
+            - app-network
+        command: /app/start-migrate.sh
+
+    # --- WHAT-IF SCENARIO MIGRATION SERVICE ---
+    whatif-migrate:
+        build:
+            context: .
+            dockerfile: ./services/whatif-scenario/Dockerfile
+        container_name: whatif-migrate
+        restart: 'no'
+        environment:
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WHATIF_DB_NAME:-whatif_db}
+            DB_USER: ${WHATIF_DB_USER:-whatif_user}
+            DB_PASSWORD: ${WHATIF_DB_PASSWORD:?Set WHATIF_DB_PASSWORD in local shell or env file before running compose}
+            DB_HOST: whatif-db
+            DB_PORT: 5432
+            FORECAST_SERVICE_URL: ${WHATIF_FORECAST_SERVICE_URL:-http://forecast-service:8002}
+        volumes:
+            - ./services/whatif-scenario:/app
+            - ./shared:/app/shared
+        depends_on:
+            whatif-db:
                 condition: service_healthy
         networks:
             - app-network
@@ -873,6 +925,39 @@ services:
         networks:
             - app-network
 
+    # --- WHAT-IF SERVICE (DJANGO) ---
+    whatif-service:
+        build:
+            context: .
+            dockerfile: ./services/whatif-scenario/Dockerfile
+        container_name: whatif-service
+        restart: on-failure
+        environment:
+            APP_PORT: 8007
+            DEBUG: ${DEBUG:-True}
+            SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in local shell or env file before running compose}
+            ALLOWED_HOSTS: ${WHATIF_ALLOWED_HOSTS:-localhost,127.0.0.1,whatif-service,nginx}
+            DB_ENGINE: django.db.backends.postgresql
+            DB_NAME: ${WHATIF_DB_NAME:-whatif_db}
+            DB_USER: ${WHATIF_DB_USER:-whatif_user}
+            DB_PASSWORD: ${WHATIF_DB_PASSWORD:?Set WHATIF_DB_PASSWORD in local shell or env file before running compose}
+            DB_HOST: whatif-db
+            DB_PORT: 5432
+            FORECAST_SERVICE_URL: ${WHATIF_FORECAST_SERVICE_URL:-http://forecast-service:8002}
+        volumes:
+            - ./services/whatif-scenario:/app
+            - /dev/null:/app/.env:ro
+            - ./shared:/app/shared
+        depends_on:
+            whatif-db:
+                condition: service_healthy
+            whatif-migrate:
+                condition: service_completed_successfully
+            forecast-service:
+                condition: service_started
+        networks:
+            - app-network
+
     # --- SOLUTIONS SERVICE (DJANGO) ---
     solutions-service:
         build:
@@ -1089,6 +1174,7 @@ services:
             - forecast-service
             - feedback-service
             - weather-service
+            - whatif-service
             - solutions-service
             - grafana
         networks:
@@ -1108,6 +1194,7 @@ volumes:
     forecast_redis_data:
     feedback_db_data:
     weather_db_data:
+    whatif_db_data:
     # Temporarily disabled with solutions-db.
     # solutions_db_data:
     kafka_data:

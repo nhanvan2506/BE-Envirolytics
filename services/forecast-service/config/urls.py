@@ -2,6 +2,8 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
 
+from whatif_views import InternalAQIWhatIfView, InternalWeatherWhatIfView
+
 
 def home(request):
     return JsonResponse(
@@ -25,4 +27,6 @@ urlpatterns = [
     path("", home, name="home"),
     path("admin/", admin.site.urls),
     path("api/forecast/", include("api.urls")),
+    path("internal/whatif/aqi/", InternalAQIWhatIfView.as_view(), name="internal-whatif-aqi"),
+    path("internal/whatif/weather/", InternalWeatherWhatIfView.as_view(), name="internal-whatif-weather"),
 ]

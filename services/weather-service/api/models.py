@@ -63,9 +63,9 @@ class EnvironmentData(models.Model):
 
 
 class Weather(EnvironmentData):
-    temp_c = models.DecimalField(max_digits=5, decimal_places=2)
-    humidity_pct = models.DecimalField(max_digits=5, decimal_places=2)
-    wind_speed_mps = models.DecimalField(max_digits=6, decimal_places=2)
+    temp_c = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    humidity_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    wind_speed_mps = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
     # Optional peak gust speed (meters per second)
     wind_gust_mps = models.DecimalField(
         max_digits=6, decimal_places=2, null=True, blank=True
@@ -94,9 +94,20 @@ class Weather(EnvironmentData):
                 name="weather_location_lon_range",
             ),
             models.CheckConstraint(condition=models.Q(region_id__gte=0), name="weather_region_non_negative"),
-            models.CheckConstraint(condition=models.Q(temp_c__gte=-100, temp_c__lte=100), name="weather_temp_c_range"),
-            models.CheckConstraint(condition=models.Q(humidity_pct__gte=0, humidity_pct__lte=100), name="weather_humidity_range"),
-            models.CheckConstraint(condition=models.Q(wind_speed_mps__gte=0), name="weather_wind_speed_non_negative"),
+            models.CheckConstraint(
+                condition=models.Q(temp_c__isnull=True)
+                | models.Q(temp_c__gte=-100, temp_c__lte=100),
+                name="weather_temp_c_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(humidity_pct__isnull=True)
+                | models.Q(humidity_pct__gte=0, humidity_pct__lte=100),
+                name="weather_humidity_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(wind_speed_mps__isnull=True) | models.Q(wind_speed_mps__gte=0),
+                name="weather_wind_speed_non_negative",
+            ),
             models.CheckConstraint(
                 condition=models.Q(wind_gust_mps__isnull=True) | models.Q(wind_gust_mps__gte=0),
                 name="weather_wind_gust_non_negative",
