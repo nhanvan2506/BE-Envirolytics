@@ -161,10 +161,15 @@ def query_weather_context(
         "description":   row["description"],
     }
 
-def get_groq_key() -> str:
-    api_key = os.getenv("GROQ_API_KEY") or os.getenv("GROQ_API_KEY_TEST")
-    if not api_key:
-        raise ValueError("Missing GROQ_API_KEY or GROQ_API_KEY_TEST.")
+def get_groq_key(target: str = "civilian") -> str:
+    if target == "government":
+        api_key = os.getenv("GROQ_API_KEY") or os.getenv("GROQ_API_KEY_TEST2")
+        if not api_key:
+            raise ValueError("Missing GROQ_API_KEY or GROQ_API_KEY_TEST2.")
+    else:
+        api_key = os.getenv("GROQ_API_KEY") or os.getenv("GROQ_API_KEY_TEST")
+        if not api_key:
+            raise ValueError("Missing GROQ_API_KEY or GROQ_API_KEY_TEST.")
     return api_key
 
 
@@ -480,7 +485,7 @@ Location: {province}, Vietnam
 Time: {time_label}
 
 Metric: {metric}
-Current Value: {value}
+Current Value: {value} {METRIC_UNIT[metric]}
 
 Online Guidance Context:
 {online_guidance}
@@ -489,19 +494,18 @@ Verified Online References:
 {verified_sources}
 
 Task:
-Based ONLY on the online guidance context and verified references above:
-
-Generate EXACTLY 3 practical recommendations.
+Based ONLY on the online guidance context and verified references above,
+generate EXACTLY 3 practical recommendations for the general public.
 
 Return ONLY plain text in this exact format:
 
 SOLUTION 1
-Action: ...
-Impact: ...
-Improvement: ...
-Confidence: ...
-Reference: ...
-Reference URL: ...
+Action: [What the person should do — be specific]
+Impact: [Why this helps — describe the health or safety mechanism]
+Improvement: [Quantified expected benefit CITED from the sources above — e.g. "Wearing an N95 mask reduces personal PM2.5 exposure by up to 95% (WHO, epa.gov)" or "Staying indoors reduces AQI exposure by 40–60% compared to outdoor activity (EPA)". Must include a number and a source name.]
+Confidence: [High / Medium / Low — based on strength of evidence in the references]
+Reference: [Name of the source organisation or document title]
+Reference URL: [Direct https:// link from the verified references above]
 
 SOLUTION 2
 Action: ...
@@ -520,14 +524,14 @@ Reference: ...
 Reference URL: ...
 
 Rules:
-- no generic advice
-- no hallucinated sources
-- no intro text
-- no explanation outside output
-- no <think> tags
-- every field must be a non-empty string
-- every Reference URL must be a direct https:// link from the verified references above
-- keep each recommendation in its own SOLUTION section
+- No generic advice — every Action must be specific and immediately actionable
+- No hallucinated sources or numbers — all figures in Improvement must come from the verified references above
+- Improvement MUST contain: a percentage or measurable number + the source name it came from
+- No intro text or closing remarks
+- No <think> tags
+- Every field must be a non-empty string
+- Every Reference URL must be a direct https:// link from the verified references above
+- Keep each recommendation inside its own SOLUTION block
 """.strip()
 
 
@@ -540,7 +544,7 @@ def generate_solutions(
     description: Optional[str] = None,
     alert_type: Optional[str] = None,
 ) -> Dict[str, Any]:
-    api_key = get_groq_key()
+    api_key = get_groq_key("civilian")
 
     print(
         f"Querying '{metric}' for {province} at "
@@ -645,6 +649,376 @@ def generate_solutions(
         "solutions":     solutions,
     }
 
+GOVERNMENT_METRIC_CONTEXT: Dict[str, str] = {
+    "air_quality": (
+        "Air Quality Index (AQI). "
+        "AQI 0-50 = Good, 51-100 = Moderate, 101-150 = Unhealthy for Sensitive Groups, "
+        "151-200 = Unhealthy, 201-300 = Very Unhealthy, 301+ = Hazardous."
+    ),
+    "temperature": (
+        "Ambient temperature in °C. "
+        "Extreme heat (>35°C) or extreme cold (<15°C) may trigger public health emergencies."
+    ),
+    "rain_probability": (
+        "Probability of rainfall in %. "
+        "High values (>70%) indicate flood or waterlogging risk. "
+        "Very low values over extended periods indicate drought risk."
+    ),
+}
+ 
+GOVERNMENT_POLICY_TYPES: Dict[str, List[str]] = {
+    "air_quality": [
+        "Emission regulation",
+        "Urban greening",
+        "Traffic management",
+        "Industrial permit",
+        "Public awareness campaign",
+        "Renewable energy incentive",
+    ],
+    "temperature": [
+        "Urban heat island mitigation",
+        "Public cooling/warming center",
+        "Green infrastructure",
+        "Building energy code",
+        "Emergency response protocol",
+        "Climate adaptation plan",
+    ],
+    "rain_probability": [
+        "Flood early warning system",
+        "Drainage infrastructure",
+        "Watershed management",
+        "Emergency evacuation plan",
+        "Water conservation policy",
+        "Drought contingency plan",
+    ],
+}
+ 
+ 
+def build_government_prompt(
+    province: str,
+    forecast_time: Any,
+    metric: WeatherMetric,
+    value: float,
+    severity: str,
+    description: str,
+    online_guidance: str,
+    verified_sources: str,
+) -> str:
+    time_label = format_prompt_time(forecast_time)
+    metric_context = GOVERNMENT_METRIC_CONTEXT.get(metric, "")
+    policy_types = ", ".join(GOVERNMENT_POLICY_TYPES.get(metric, []))
+ 
+    return f"""
+You are an environmental policy advisor generating actionable government recommendations.
+ 
+Location: {province}, Vietnam
+Time: {time_label}
+ 
+Environmental Metric: {METRIC_TO_TYPE[metric]} ({metric_context})
+Current Value: {value} {METRIC_UNIT[metric]}
+Severity Level: {severity}
+Situation Summary: {description}
+ 
+Online Guidance Context:
+{online_guidance}
+ 
+Verified Online References:
+{verified_sources}
+ 
+Task:
+Based ONLY on the online guidance context and verified references above, generate EXACTLY 3
+government-level policy recommendations that authorities in {province} can realistically implement
+to improve the environmental situation.
+ 
+Target audience: Government officials, city planners, and policymakers.
+Recommended policy types to consider (choose the most relevant): {policy_types}
+ 
+Each recommendation must be:
+- A concrete government ACTION (e.g. pass a regulation, launch a program, deploy infrastructure)
+- Backed by evidence from the verified references above
+- Specific to the current severity level ({severity}) and location ({province}, Vietnam)
+- Actionable within a short-term (≤3 months) or medium-term (3–12 months) timeframe
+ 
+Return ONLY plain text in this exact format (no extra text, no preamble):
+ 
+SOLUTION 1
+Action: [Specific government action — who does what, e.g. "City government bans diesel trucks from city center 7–9 AM and 5–7 PM on weekdays"]
+Impact: [Why this action reduces the problem — cite the mechanism]
+Improvement: [Expected measurable improvement, e.g. "Estimated 15–20% AQI reduction in city center within 3 months"]
+Policy Type: [One of: {policy_types}]
+Timeline: [short-term (≤3 months) or medium-term (3–12 months)]
+Confidence: [High / Medium / Low — based on strength of evidence in the references]
+Reference: [Name of the source document or organisation]
+Reference URL: [Direct https:// link from the verified references above]
+ 
+SOLUTION 2
+Action: ...
+Impact: ...
+Improvement: ...
+Policy Type: ...
+Timeline: ...
+Confidence: ...
+Reference: ...
+Reference URL: ...
+ 
+SOLUTION 3
+Action: ...
+Impact: ...
+Improvement: ...
+Policy Type: ...
+Timeline: ...
+Confidence: ...
+Reference: ...
+Reference URL: ...
+ 
+Strict rules:
+- No generic advice (e.g. "raise awareness" alone is not enough — add specifics)
+- No hallucinated sources or URLs
+- No intro text or closing remarks
+- No <think> tags
+- Every field must be a non-empty string
+- Every Reference URL must be a direct https:// link taken from the verified references above
+- Keep each recommendation inside its own SOLUTION block
+""".strip()
+ 
+ 
+def _normalize_government_solution_item(item: Dict[str, Any], index: int) -> Dict[str, str]:
+    """Extends _normalize_solution_item with extra government fields."""
+    base = _normalize_solution_item(item, index)
+    base["policy_type"] = str(
+        item.get("policy_type") or item.get("policyType") or item.get("type") or ""
+    ).strip()
+    base["timeline"] = str(
+        item.get("timeline") or item.get("timeframe") or ""
+    ).strip()
+    return base
+ 
+ 
+def parse_government_solutions(raw_text: str) -> List[Dict[str, str]]:
+    """
+    Parses the government prompt output.
+    Handles the extra Policy Type and Timeline fields on top of parse_solutions.
+    """
+    cleaned_text = raw_text.strip()
+    cleaned_text = re.sub(
+        r"<think>.*?</think>", "", cleaned_text, flags=re.IGNORECASE | re.DOTALL
+    ).strip()
+    cleaned_text = re.sub(
+        r"^```(?:json)?\s*|\s*```$", "", cleaned_text, flags=re.IGNORECASE | re.DOTALL
+    ).strip()
+ 
+    # ── Try JSON first ──────────────────────────────────────────
+    try:
+        parsed = json.loads(cleaned_text)
+        if isinstance(parsed, dict):
+            parsed = parsed.get("solutions") or parsed.get("recommendations") or []
+        if isinstance(parsed, list):
+            normalized = [
+                _normalize_government_solution_item(item, idx)
+                for idx, item in enumerate(parsed[:3], start=1)
+                if isinstance(item, dict)
+            ]
+            complete = [i for i in normalized if i["action"] and i["impact"]]
+            if complete:
+                return complete
+    except json.JSONDecodeError:
+        pass
+ 
+    # ── Parse SOLUTION N blocks ─────────────────────────────────
+    section_blocks = [
+        block.strip()
+        for block in re.split(
+            r"(?im)^\s*(?:solution|recommendation)\s*\d+\s*:?\s*$", cleaned_text
+        )
+        if block.strip()
+    ]
+ 
+    parsed_items: List[Dict[str, str]] = []
+    for index, block in enumerate(section_blocks, start=1):
+        lines = [line.strip("-* \t") for line in block.splitlines() if line.strip()]
+        fields: Dict[str, str] = {
+            "id": str(index),
+            "action": "",
+            "impact": "",
+            "improvement": "",
+            "policy_type": "",
+            "timeline": "",
+            "confidence": "",
+            "reference": "",
+            "reference_url": "",
+        }
+ 
+        current_field = ""
+        for line in lines:
+            normalized_line = re.sub(r"^\d+[\).\s-]*", "", line).strip()
+            if ":" not in normalized_line:
+                if current_field and normalized_line:
+                    fields[current_field] = f"{fields[current_field]} {normalized_line}".strip()
+                continue
+ 
+            key, value = normalized_line.split(":", 1)
+            normalized_key = key.strip().lower().replace(" ", "_")
+            value = value.strip()
+ 
+            if normalized_key == "action":
+                current_field = "action"; fields["action"] = value
+            elif normalized_key in {"impact", "why_it_helps", "why", "reason"}:
+                current_field = "impact"; fields["impact"] = value
+            elif normalized_key in {"improvement", "expected_improvement"}:
+                current_field = "improvement"; fields["improvement"] = value
+            elif normalized_key in {"policy_type", "policytype", "type", "policy"}:
+                current_field = "policy_type"; fields["policy_type"] = value
+            elif normalized_key in {"timeline", "timeframe"}:
+                current_field = "timeline"; fields["timeline"] = value
+            elif normalized_key in {"confidence", "evidence_confidence"}:
+                current_field = "confidence"; fields["confidence"] = value
+            elif normalized_key in {"reference", "reference_source", "source"}:
+                current_field = "reference"; fields["reference"] = value
+            elif normalized_key in {"reference_url", "source_url", "url"}:
+                current_field = "reference_url"; fields["reference_url"] = value
+ 
+        if not fields["reference_url"]:
+            fields["reference_url"] = extract_first_url(fields["reference"])
+ 
+        if fields["action"] and fields["impact"]:
+            parsed_items.append(fields)
+        if len(parsed_items) == 3:
+            break
+ 
+    if parsed_items:
+        return parsed_items
+ 
+    # ── Fallback: reuse base parse_solutions ────────────────────
+    base = parse_solutions(raw_text)
+    for item in base:
+        item.setdefault("policy_type", "")
+        item.setdefault("timeline", "")
+    return base
+ 
+ 
+def generate_government_solutions(
+    province: str,
+    forecast_time: Optional[str],
+    metric: WeatherMetric,
+    alert_value: Optional[float] = None,
+    severity: Optional[str] = None,
+    description: Optional[str] = None,
+    alert_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Identical pipeline to generate_solutions() but builds a government-targeted
+    prompt that returns policy actions instead of general public advice.
+    """
+    api_key = get_groq_key("government")
+ 
+    print(
+        f"[GOV] Querying '{metric}' for {province} at "
+        f"{forecast_time or 'latest available time'}..."
+    )
+ 
+    # ── Resolve weather context ─────────────────────────────────
+    if alert_value is not None and forecast_time and severity and description:
+        weather = {
+            "id": None,
+            "province": province,
+            "type": alert_type or METRIC_TO_TYPE[metric],
+            "severity": severity,
+            "alert_value": float(alert_value),
+            "forecast_time": forecast_time,
+            "date": (
+                datetime.fromisoformat(forecast_time.replace("Z", "+00:00")).strftime("%b %d, %Y")
+                if isinstance(forecast_time, str)
+                else ""
+            ),
+            "description": description,
+        }
+        print("[GOV] Using hazard context from request:", weather)
+    else:
+        weather = query_weather_context(province, forecast_time, metric)
+ 
+    resolved_time = weather["forecast_time"]
+    value = weather["alert_value"]
+ 
+    # ── Fetch verified online sources (same as generate_solutions) ──
+    source_bundle = get_verified_sources_data(metric, value)
+    verified_sources = source_bundle["formatted_sources"]
+    online_guidance = verified_sources
+ 
+    print(f"[GOV]  -> {metric}: {value} {METRIC_UNIT[metric]}")
+ 
+    # ── Build government-specific prompt ────────────────────────
+    prompt = build_government_prompt(
+        province=weather["province"],
+        forecast_time=resolved_time,
+        metric=metric,
+        value=value,
+        severity=weather["severity"],
+        description=weather["description"],
+        online_guidance=online_guidance,
+        verified_sources=verified_sources,
+    )
+ 
+    # ── Call Groq with main + backup model fallback ─────────────
+    resp = None
+    model_used = GENERATION_MODEL
+    for model in (GENERATION_MODEL, BACKUP_MODEL):
+        try:
+            print(f"[GOV] Generating 3 government solutions with {model}...")
+            resp = call_groq_chat(
+                api_key,
+                model,
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a senior environmental policy advisor to the Vietnamese government. "
+                            "Return only the final answer. Do not reveal chain-of-thought, "
+                            "analysis, or <think> tags."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.3,   # slightly higher than 0.2 for richer policy diversity
+                max_tokens=900,    # government actions need a bit more room
+            )
+            model_used = model
+            break
+        except Exception as exc:
+            print(f"[GOV]   x {model} failed: {exc}")
+            if model == BACKUP_MODEL:
+                raise RuntimeError("[GOV] Both main and backup models failed.") from exc
+            print(f"[GOV]   -> Falling back to {BACKUP_MODEL}...")
+ 
+    raw = resp["choices"][0]["message"]["content"].strip()
+    solutions = parse_government_solutions(raw)
+ 
+    return {
+        "metric":        metric,
+        "value":         value,
+        "unit":          METRIC_UNIT[metric],
+        "province":      weather["province"],
+        "forecast_time": (
+            resolved_time.isoformat()
+            if isinstance(resolved_time, datetime)
+            else resolved_time
+        ),
+        "severity":      weather["severity"],
+        "description":   weather["description"],
+        "weather": {
+            "type":        weather["type"],
+            "severity":    weather["severity"],
+            "alert_value": value,
+            "description": weather["description"],
+        },
+        "model":          model_used,
+        "is_backup":      model_used == BACKUP_MODEL,
+        "guideline_used": online_guidance,
+        "verified_sources": verified_sources,
+        "verified_sources_list": source_bundle["results"],
+        "raw_solution":   raw,
+        "solutions":      solutions,          # list of dicts, each with policy_type + timeline
+        "target_audience": "government",      # flag so the API consumer knows which mode was used
+    }
 
 if __name__ == "__main__":
     result = generate_solutions(PROVINCE, FORECAST_TIME, "temperature")
@@ -657,4 +1031,24 @@ if __name__ == "__main__":
     print("=" * 50)
     for i, sol in enumerate(result["solutions"], 1):
         print(f"  {i}. {sol}")
+    print()
+
+    result = generate_government_solutions(PROVINCE, FORECAST_TIME, "air_quality")
+ 
+    print(f"\n{'=' * 60}")
+    print(f"[GOV] Metric : {result['metric']} = {result['value']} {result['unit']}")
+    print(f"[GOV] Province: {result['province']}  |  Time: {result['forecast_time']}")
+    print(f"[GOV] Severity: {result['severity']}")
+    main_or_backup = "(backup)" if result["is_backup"] else "(main)"
+    print(f"[GOV] Model   : {result['model']} {main_or_backup}")
+    print("=" * 60)
+    for i, sol in enumerate(result["solutions"], 1):
+        print(f"\n  {i}. {sol['action']}")
+        print(f"     Policy Type : {sol['policy_type']}")
+        print(f"     Timeline    : {sol['timeline']}")
+        print(f"     Impact      : {sol['impact']}")
+        print(f"     Improvement : {sol['improvement']}")
+        print(f"     Confidence  : {sol['confidence']}")
+        print(f"     Reference   : {sol['reference']}")
+        print(f"     URL         : {sol['reference_url']}")
     print()
